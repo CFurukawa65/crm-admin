@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b5d4b">
+<meta name="color-scheme" content="light">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="CRM Admin">
+<meta name="referrer" content="no-referrer">
+<title>CRM Admin</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topo" id="topo">
+  <div class="topo-linha">
+    <h1>CRM Admin</h1>
+    <div class="topo-acoes">
+      <button class="icone" id="btn-atualizar" type="button" aria-label="Atualizar">⟳</button>
+      <a class="icone" id="btn-bi" href="#" target="_blank" rel="noopener noreferrer" aria-label="Abrir o BI" hidden>📊</a>
+      <button class="icone" id="btn-menu" type="button" aria-label="Menu">⋮</button>
+    </div>
+  </div>
+  <div id="faixa-estado" class="faixa" hidden></div>
+</header>
+
+<main id="principal">
+  <section id="tela-config" class="cartao" hidden></section>
+  <section id="tela-feed" hidden>
+    <div class="filtros" id="filtros"></div>
+    <div class="busca-linha">
+      <input id="busca" type="search" placeholder="Buscar cliente…" autocomplete="off" aria-label="Buscar">
+      <select id="filtro-vendedor" aria-label="Vendedor"></select>
+    </div>
+    <div id="resumo-lista" class="resumo"></div>
+    <div id="lista" class="lista"></div>
+  </section>
+</main>
+
+<div id="barra-lote" class="barra-lote" hidden>
+  <span id="lote-texto"></span>
+  <div class="lote-botoes">
+    <button type="button" class="b-ok" id="lote-liberar">Liberar</button>
+    <button type="button" class="b-no" id="lote-rejeitar">Rejeitar</button>
+    <button type="button" class="b-perigo" id="lote-excluir">Excluir</button>
+    <button type="button" class="b-sec" id="lote-limpar" aria-label="Limpar seleção">✕</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
