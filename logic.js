@@ -173,7 +173,7 @@
     for (var i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
     return b;
   }
-  function codificarCfg(cfg) { return b64urlDe(new TextEncoder().encode(JSON.stringify({ u: cfg.u || '', c: cfg.c || '', b: cfg.b || '' }))); }
+  function codificarCfg(cfg) { return b64urlDe(new TextEncoder().encode(JSON.stringify({ u: cfg.u || '', c: cfg.c || '', b: cfg.b || '', o: cfg.o || '' }))); }
 
   /** "#cfg=..." → { u, c, b } válido, ou null. */
   function lerCfgDoHash(hash) {
@@ -183,8 +183,129 @@
       var j = JSON.parse(new TextDecoder().decode(b64urlPara(m[1])));
       var u = urlServidorValida(j.u), c = codigoNormal(j.c);
       if (!u || !/^[A-Z0-9]{6,32}$/.test(c)) return null;
-      return { u: u, c: c, b: urlHttps(j.b) };
+      return { u: u, c: c, b: urlHttps(j.b), o: nomeOperador(j.o) };
     } catch (e) { return null; }
+  }
+
+
+  /* ---------- identidade do servidor, operador e perfil ---------- */
+
+  var APP_SERVIDOR = 'crm-administrador';
+  var PERFIS = { administrador: 'Administrador', escritorio: 'Escritório' };
+
+  /** Nome de quem opera (vai para o registro de alterações): 2 a 40 caracteres, sem controles. */
+  function nomeOperador(s) {
+    s = String(s == null ? '' : s).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+    return s.length >= 2 ? s : '';
+  }
+
+  /**
+   * Confere se a resposta veio mesmo do servidor do administrador/escritório (e não, por exemplo, do BI colado no lugar).
+   * Devolve { ok:true } ou { ok:false, msg }.
+   */
+  function verificarServidor(r) {
+    if (!r || r.ok !== true) return { ok: false, msg: (r && r.msg) || 'Não consegui entrar.' };
+    if (r.app === APP_SERVIDOR) return { ok: true };
+    if (r.admin) return { ok: false, msg: 'O servidor está na versão ' + r.admin + ' e este app precisa da 1.1.0 ou mais nova. Atualize o código do Apps Script e crie uma nova versão da implantação.' };
+    return { ok: false, msg: 'Esse endereço respondeu, mas não é o do servidor do Administrador/Escritório. Confira se o endereço do BI não foi colado no campo do servidor.' };
+  }
+
+  /** Endereços do servidor e do BI não podem ser o mesmo. Devolve a mensagem de erro ou ''. */
+  function erroEnderecos(servidor, bi) {
+    if (bi && !urlHttps(bi)) return 'O endereço do BI deve começar com https://.';
+    if (bi && servidor && semQuery(bi) === semQuery(servidor)) return 'O endereço do BI é igual ao do servidor. Cada um tem o seu endereço.';
+    return '';
+  }
+  function semQuery(u) { return String(u || '').split(/[?#]/)[0].replace(/\/+$/, ''); }
+
+  /* ---------- negócios ---------- */
+
+  function textoBuscaNegocio(n) { return semAcento([n.rotulo, n.cliente, n.fazenda, n.municipio, n.vendedor, n.id, n.proxima_acao].join(' ')); }
+
+  /** Filtros da lista de negócios: busca (todas as palavras), vendedor (dono) e etapa ('' = todas; '__sem__' = sem etapa). */
+  function filtrarNegocios(lista, f) {
+    f = f || {};
+    var termos = semAcento(f.busca || '').split(/\s+/).filter(Boolean);
+    return lista.filter(function (n) {
+      if (f.vendedor && n.vendedor !== f.vendedor) return false;
+      if (f.etapa === '__sem__' ? !!n.etapa : (f.etapa && n.etapa !== f.etapa)) return false;
+      if (!termos.length) return true;
+      var t = textoBuscaNegocio(n);
+      return termos.every(function (x) { return t.indexOf(x) >= 0; });
+    });
+  }
+
+  function rotuloEtapa(defs, etapa) {
+    var d = (defs || []).filter(function (x) { return x.key === 'etapa'; })[0];
+    return etapa ? (d ? rotuloOpcao(d, etapa) : String(etapa)) : 'Sem etapa';
+  }
+
+  /** Motivos aceitos para a etapa (lista de valores) ou null quando a etapa não restringe o motivo. */
+  function motivosDaEtapa(motivosPorEtapa, etapa) {
+    var l = motivosPorEtapa && motivosPorEtapa[etapa];
+    return Array.isArray(l) ? l : null;
+  }
+
+  /** Campos que o formulário mostra: os atuais e, dos antigos (legado), só os que ainda têm valor. */
+  function camposVisiveis(defs, visita) {
+    return defs.filter(function (d) { return !d.legado || valorInicial(d, visita) !== ''; });
+  }
+
+  /* ---------- lançamento de visita ---------- */
+
+  function hojeISO(d) {
+    d = d || new Date();
+    function dois(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + dois(d.getMonth() + 1) + '-' + dois(d.getDate());
+  }
+
+  /** Data AAAA-MM-DD existente e não posterior a amanhã (tolera o fuso). */
+  function dataValida(s, hoje) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+    if (!m) return false;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    if (d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) return false;
+    var h = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(hoje || hojeISO()));
+    var limite = h ? Date.UTC(+h[1], +h[2] - 1, +h[3]) + 86400000 : Infinity;
+    return d.getTime() <= limite;
+  }
+
+  /**
+   * form: { vendedor, negocio ('NOVO' | id), data, hora, ident{cliente,fazenda,municipio,telefone}, campos{} (só os tocados), pdf{nome,b64}|null }
+   * Devolve a mensagem do primeiro problema ou ''.
+   */
+  function erroLancamento(form, motivosPorEtapa, hoje) {
+    if (!form.vendedor) return 'Escolha em nome de qual vendedor a visita será lançada.';
+    if (!form.negocio) return 'Escolha o negócio ou "Novo negócio".';
+    if (!dataValida(form.data, hoje)) return 'Informe a data da visita (não pode ser futura).';
+    if (form.hora && !/^([01]\d|2[0-3]):[0-5]\d$/.test(form.hora)) return 'Hora inválida.';
+    if (form.negocio === 'NOVO' && !String((form.ident || {}).cliente || '').trim()) return 'Informe o nome do cliente.';
+    var c = form.campos || {};
+    if (!form.pdf && !String(c.assunto || '').trim()) return 'Escreva o que foi tratado na visita ou anexe o PDF do projeto.';
+    if (c.etapa === 'Prospecção descartada' && !c.motivo) return 'Prospecção descartada: escolha o motivo do descarte.';
+    var ok = motivosDaEtapa(motivosPorEtapa, c.etapa);
+    if (ok && c.motivo && ok.indexOf(c.motivo) < 0) return 'O motivo escolhido não combina com a etapa.';
+    return '';
+  }
+
+  /** Pedido para o servidor: só vai o que foi preenchido. */
+  function pedidoLancamento(form, registroId) {
+    var campos = {};
+    Object.keys(form.campos || {}).forEach(function (k) {
+      var v = form.campos[k];
+      if (Array.isArray(v) ? v.length : String(v == null ? '' : v).trim() !== '') campos[k] = v;
+    });
+    var ident = {};
+    Object.keys(form.ident || {}).forEach(function (k) { var v = String(form.ident[k] == null ? '' : form.ident[k]).trim(); if (v) ident[k] = v; });
+    var p = { vendedor: form.vendedor, negocio: form.negocio, data: form.data, ident: ident, campos: campos, registro_id: registroId };
+    if (form.hora) p.hora = form.hora;
+    if (form.pdf) p.pdf = { nome: form.pdf.nome, b64: form.pdf.b64 };
+    return p;
+  }
+
+  /** "alteração" que o app mostra na ficha (ação do registro). */
+  function rotuloAlteracao(a) {
+    return { 'editou visita': 'editou uma visita', 'lançou visita': 'lançou uma visita', 'anexou PDF': 'anexou o PDF do projeto', 'rejeitou visita': 'rejeitou uma visita', 'excluiu visita': 'excluiu uma visita', 'corrigiu identificação': 'corrigiu a identificação' }[a] || String(a || '');
   }
 
   /* ---------- links ---------- */
@@ -218,5 +339,8 @@
     valorInicial: valorInicial, igualValor: igualValor, alteracoes: alteracoes,
     urlHttps: urlHttps, urlServidorValida: urlServidorValida, codigoNormal: codigoNormal, codificarCfg: codificarCfg, lerCfgDoHash: lerCfgDoHash,
     linkSeguro: linkSeguro, mapaUrl: mapaUrl, telefoneLink: telefoneLink, msgRede: msgRede, textoAplicado: textoAplicado,
+    APP_SERVIDOR: APP_SERVIDOR, PERFIS: PERFIS, nomeOperador: nomeOperador, verificarServidor: verificarServidor, erroEnderecos: erroEnderecos,
+    filtrarNegocios: filtrarNegocios, rotuloEtapa: rotuloEtapa, motivosDaEtapa: motivosDaEtapa, camposVisiveis: camposVisiveis,
+    hojeISO: hojeISO, dataValida: dataValida, erroLancamento: erroLancamento, pedidoLancamento: pedidoLancamento, rotuloAlteracao: rotuloAlteracao,
   };
 });
