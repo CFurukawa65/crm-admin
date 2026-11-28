@@ -1,16 +1,19 @@
-/* CRM Irrigação · Administrador — aplicativo (PWA). Toda a tela é montada com textContent: nenhum dado da planilha vira HTML. */
+/* CRM Irrigação · Administrador e Escritório — aplicativo único (PWA). Toda a tela é montada com textContent: nenhum dado da planilha vira HTML. */
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.0.0';
+  var VERSAO_APP = '1.1.0';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
 
   var S = {
-    cfg: null, dados: null, visitas: [], defs: { campos: [], ident: [] },
+    cfg: null, dados: null, visitas: [], defs: { campos: [], ident: [], motivos_por_etapa: {} },
     filtro: { status: 'Pendente', vendedor: '', busca: '' }, sel: {},
     offline: false, carregando: false, ocupado: false, ultimaCarga: 0, idsVistos: null,
     aberta: null, editando: false, lixeiraN: 0, camadaDetalhe: null,
+    aba: 'visitas', perfil: '', extras: {},
+    negocios: [], negInfo: { total: 0, truncado: false, etapas: [] }, negFiltro: { busca: '', vendedor: '', etapa: '' }, negLimite: 100,
+    negociosVelhos: false, carregandoNeg: false, fichaId: null, ficha: null,
   };
 
   /* ---------------- utilidades ---------------- */
@@ -47,10 +50,10 @@
   /* ---------------- rede ---------------- */
 
   /** Sempre devolve um objeto { ok, ... }; falha de rede vira { ok:false, erro:'rede' }. */
-  function api(acao, extra) {
-    var corpo = JSON.stringify(Object.assign({ acao: acao, codigo: S.cfg.c }, extra || {}));
+  function api(acao, extra, ms) {
+    var corpo = JSON.stringify(Object.assign({ acao: acao, codigo: S.cfg.c, operador: S.cfg.o || '' }, extra || {}));
     var ctl = typeof AbortController === 'function' ? new AbortController() : null;
-    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 45000);
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, ms || 45000);
     return fetch(S.cfg.u, { method: 'POST', body: corpo, redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl ? ctl.signal : undefined })
       .then(function (r) { return r.text(); })
       .then(function (txt) {
@@ -139,55 +142,70 @@
 
   function atualizarMarcadores() {
     var n = L.contarStatus(S.visitas).Pendente;
-    document.title = (n ? '(' + n + ') ' : '') + 'CRM Admin';
+    document.title = (n ? '(' + n + ') ' : '') + tituloApp();
+    $('n-visitas').textContent = n ? String(n) : '';
     try { if (n && navigator.setAppBadge) navigator.setAppBadge(n); else if (navigator.clearAppBadge) navigator.clearAppBadge(); } catch (e) { /* sem selo */ }
   }
 
+  function tituloApp() { return S.perfil ? 'CRM · ' + (L.PERFIS[S.perfil] || S.perfil) : 'CRM Irrigação'; }
+
   /* ---------------- configuração ---------------- */
 
+  /** 'config' | 'feed' (= a aba atual) | 'visitas' | 'negocios' | 'bi' */
   function mostrarTela(qual) {
-    $('tela-config').hidden = qual !== 'config';
-    $('tela-feed').hidden = qual !== 'feed';
-    $('barra-lote').hidden = qual !== 'feed' || !Object.keys(S.sel).length;
-    ['btn-atualizar'].forEach(function (i) { $(i).hidden = qual !== 'feed'; });
-    $('btn-menu').hidden = qual !== 'feed';
-    var bi = $('btn-bi');
-    if (qual === 'feed' && S.cfg && S.cfg.b) { bi.href = S.cfg.b; bi.hidden = false; } else bi.hidden = true;
+    var conf = qual === 'config';
+    if (qual === 'feed') qual = S.aba; else if (!conf) S.aba = qual;
+    $('tela-config').hidden = !conf;
+    $('tela-feed').hidden = conf || qual !== 'visitas';
+    $('tela-negocios').hidden = conf || qual !== 'negocios';
+    $('tela-bi').hidden = conf || qual !== 'bi';
+    $('abas').hidden = conf;
+    $('barra-lote').hidden = conf || qual !== 'visitas' || !Object.keys(S.sel).length;
+    $('btn-atualizar').hidden = conf || qual === 'bi';
+    $('btn-menu').hidden = conf;
+    $('btn-lancar').hidden = conf;
+    Array.prototype.forEach.call($('abas').querySelectorAll('button[data-aba]'), function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-aba') === S.aba ? 'true' : 'false'); });
+    $('titulo-app').textContent = tituloApp();
   }
 
   function mostrarConfig(msg, podeVoltar) {
     var el = limpar($('tela-config'));
     var inU = h('input', { type: 'url', id: 'cfg-u', placeholder: 'https://script.google.com/macros/s/…/exec', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', value: S.cfg ? S.cfg.u : '' });
-    var inC = h('input', { type: 'password', id: 'cfg-c', autocomplete: 'current-password', autocapitalize: 'characters', spellcheck: 'false', placeholder: 'Código do administrador', value: '' });
+    var inC = h('input', { type: 'password', id: 'cfg-c', autocomplete: 'current-password', autocapitalize: 'characters', spellcheck: 'false', placeholder: 'Código de acesso', value: '' });
+    var inO = h('input', { type: 'text', id: 'cfg-o', placeholder: 'Ex.: Maria', maxlength: '40', autocomplete: 'name', value: S.cfg ? S.cfg.o || '' : '' });
     var inB = h('input', { type: 'url', id: 'cfg-b', placeholder: 'https://script.google.com/macros/s/…/exec?…', autocomplete: 'off', value: S.cfg ? S.cfg.b || '' : '' });
     var erro = h('div', { class: 'erro-form', id: 'cfg-erro', hidden: !msg, texto: msg || '' });
     var salvar = h('button', { type: 'button', class: 'b-pri', id: 'cfg-salvar', texto: 'Salvar e entrar' });
     salvar.addEventListener('click', function () {
-      var u = L.urlServidorValida(inU.value), c = L.codigoNormal(inC.value || (S.cfg ? S.cfg.c : '')), b = inB.value.trim();
+      var u = L.urlServidorValida(inU.value), c = L.codigoNormal(inC.value || (S.cfg ? S.cfg.c : '')), b = inB.value.trim(), o = L.nomeOperador(inO.value);
       var falha = null;
       if (!u) falha = 'O endereço do servidor deve começar com https://script.google.com/macros/s/ e terminar em /exec.';
-      else if (!/^[A-Z0-9]{6,32}$/.test(c)) falha = 'Digite o código do administrador (letras e números).';
-      else if (b && !L.urlHttps(b)) falha = 'O endereço do BI deve começar com https://.';
+      else if (!/^[A-Z0-9]{6,32}$/.test(c)) falha = 'Digite o código de acesso (letras e números).';
+      else if (!o) falha = 'Informe o seu nome (de 2 a 40 letras): ele aparece no registro de tudo o que você altera.';
+      else falha = L.erroEnderecos(u, b) || null;
       if (falha) { erro.textContent = falha; erro.hidden = false; return; }
       salvar.disabled = true; salvar.textContent = 'Conferindo…';
       var anterior = S.cfg;
-      S.cfg = { u: u, c: c, b: b };
+      S.cfg = { u: u, c: c, b: b, o: o };
       api('feed', { app_url: urlDoApp() }).then(function (r) {
         salvar.disabled = false; salvar.textContent = 'Salvar e entrar';
-        if (!r.ok) { S.cfg = anterior; erro.textContent = r.msg || 'Não consegui entrar.'; erro.hidden = false; return; }
+        var v = L.verificarServidor(r);
+        if (!v.ok) { S.cfg = anterior; erro.textContent = v.msg; erro.hidden = false; return; }
         gravarLS(CH_CFG, S.cfg);
         erro.hidden = true;
+        S.aba = 'visitas';
         aplicarDados(r, false);
         mostrarTela('feed');
-        toast('Conectado.');
+        toast('Conectado como ' + (r.perfil_rotulo || 'usuário') + '.');
       });
     });
     el.appendChild(h('h2', { texto: 'Conectar ao CRM' }));
-    el.appendChild(h('p', { texto: 'Informe o endereço do servidor do administrador (implantação do Apps Script) e o código de acesso. Ficam salvos só neste aparelho.' }));
+    el.appendChild(h('p', { texto: 'Este app serve ao administrador e ao auxiliar (escritório): o código de acesso define o perfil. Informe o endereço do servidor (implantação do Apps Script do administrador) e o seu código. Ficam salvos só neste aparelho.' }));
     el.appendChild(erro);
     el.appendChild(h('label', { class: 'campo' }, ['Endereço do servidor (termina em /exec)', inU]));
-    el.appendChild(h('label', { class: 'campo' }, ['Código do administrador', S.cfg && podeVoltar ? h('span', { class: 'dica', texto: ' (deixe em branco para manter o atual)' }) : null, inC]));
-    el.appendChild(h('label', { class: 'campo' }, ['Endereço do BI ', h('span', { class: 'dica', texto: '(opcional — cria o botão 📊 no topo)' }), inB]));
+    el.appendChild(h('label', { class: 'campo' }, ['Código de acesso', S.cfg ? h('span', { class: 'dica', texto: ' (deixe em branco para manter o atual)' }) : null, inC]));
+    el.appendChild(h('label', { class: 'campo' }, ['Seu nome ', h('span', { class: 'dica', texto: '(aparece no registro das alterações)' }), inO]));
+    el.appendChild(h('label', { class: 'campo' }, ['Endereço do BI ', h('span', { class: 'dica', texto: '(opcional — se o administrador já o gravou no servidor, deixe em branco)' }), inB]));
     var botoes = [salvar];
     if (podeVoltar) botoes.unshift(h('button', { type: 'button', class: 'b-sec', texto: 'Voltar', onclick: function () { mostrarTela('feed'); } }));
     el.appendChild(h('div', { class: 'linha-botoes' }, botoes));
@@ -196,7 +214,7 @@
         h('button', { type: 'button', class: 'b-sec', texto: 'Copiar link para outro aparelho', onclick: copiarLinkCfg }),
         h('button', { type: 'button', class: 'b-no', texto: 'Sair deste aparelho', onclick: sairDoAparelho }),
       ]));
-      el.appendChild(h('p', { class: 'nota', texto: 'Versão do app ' + VERSAO_APP + (S.dados && S.dados.admin ? ' · servidor ' + S.dados.admin : '') + '.' }));
+      el.appendChild(h('p', { class: 'nota', texto: 'Versão do app ' + VERSAO_APP + (S.dados && S.dados.admin ? ' · servidor ' + S.dados.admin : '') + (S.perfil ? ' · perfil ' + (L.PERFIS[S.perfil] || S.perfil) : '') + '.' }));
     }
     mostrarTela('config');
   }
@@ -215,9 +233,9 @@
     confirmar('Sair deste aparelho', 'O endereço, o código e os dados guardados neste aparelho serão apagados. Nada muda na planilha.', 'Sair', true).then(function (ok) {
       if (!ok) return;
       apagarLS(CH_CFG); apagarLS(CH_FEED);
-      S.cfg = null; S.dados = null; S.visitas = []; S.sel = {}; S.idsVistos = null;
+      S.cfg = null; S.dados = null; S.visitas = []; S.sel = {}; S.idsVistos = null; S.perfil = ''; S.extras = {}; S.negocios = []; S.aba = 'visitas';
       try { if (navigator.clearAppBadge) navigator.clearAppBadge(); } catch (e) { /* sem selo */ }
-      document.title = 'CRM Admin';
+      document.title = 'CRM Irrigação';
       faixa('');
       mostrarConfig('');
     });
@@ -229,6 +247,7 @@
     S.dados = d;
     S.visitas = d.visitas || [];
     S.defs = d.defs || S.defs;
+    S.perfil = d.perfil || S.perfil;
     S.lixeiraN = d.lixeira || 0;
     var ids = {};
     S.visitas.forEach(function (v) { ids[v.id] = true; });
@@ -376,7 +395,7 @@
 
   function renderLote() {
     var ids = Object.keys(S.sel), barra = $('barra-lote');
-    barra.hidden = !ids.length || !$('tela-config').hidden;
+    barra.hidden = !ids.length || !$('tela-config').hidden || S.aba !== 'visitas';
     $('lote-texto').textContent = ids.length === 1 ? '1 visita selecionada' : ids.length + ' visitas selecionadas';
     ['lote-liberar', 'lote-rejeitar', 'lote-excluir'].forEach(function (i) { $(i).disabled = S.offline || S.ocupado; });
   }
@@ -389,7 +408,7 @@
   function aplicarStatus(ids, novo, semDesfazer) {
     if (S.offline) { toast('Sem conexão: não dá para alterar agora.', true); return Promise.resolve(false); }
     if (S.ocupado || !ids.length) return Promise.resolve(false);
-    var anteriores = L.agruparPorStatus(S.visitas, ids);
+    var anteriores = L.agruparPorStatus(todasVisitas(), ids);
     travar(true);
     var feitas = 0, naoAch = 0;
     var cadeia = Promise.resolve(null);
@@ -398,7 +417,7 @@
         if (falha) return falha;
         return api('status', { ids: lote, status: novo }).then(function (r) {
           if (!r.ok) return r;
-          S.visitas = L.mesclar(S.visitas, r.visitas || []);
+          guardarVisitas(r.visitas || []);
           feitas += r.alteradas || 0; naoAch += (r.nao_encontradas || []).length;
           return null;
         });
@@ -415,6 +434,7 @@
       ids.forEach(function (i) { delete S.sel[i]; });
       renderTudo();
       if (S.aberta && !S.editando) renderDetalhe();
+      alterou();
       var msg = L.textoAplicado(novo, feitas) + '. O BI atualiza em até 10 min.';
       if (naoAch) { msg = naoAch + ' não encontrada(s) (talvez excluída). ' + msg; carregar(true); }
       toast(msg, false, semDesfazer ? null : { rotulo: 'Desfazer', fn: function () { desfazerStatus(anteriores); } });
@@ -440,6 +460,7 @@
           if (!r.ok) return r;
           excluidas = excluidas.concat(r.excluidas || []);
           S.visitas = L.remover(S.visitas, r.excluidas || []);
+          (r.excluidas || []).forEach(function (i) { delete S.extras[i]; });
           return (r.recusadas || []).length ? { ok: false, msg: 'Uma visita é grande demais para a lixeira e não foi excluída.' } : null;
         });
       });
@@ -449,6 +470,7 @@
       excluidas.forEach(function (i) { delete S.sel[i]; });
       S.lixeiraN += excluidas.length;
       renderTudo();
+      if (excluidas.length) alterou();
       if (falha) toast(falha.msg || 'Não consegui excluir.', true);
       if (excluidas.length) {
         toast(excluidas.length === 1 ? '1 visita excluída. Está na lixeira.' : excluidas.length + ' visitas excluídas. Estão na lixeira.', false, { rotulo: 'Desfazer', fn: function () { restaurar(excluidas); } });
@@ -466,6 +488,7 @@
       S.lixeiraN = Math.max(0, S.lixeiraN - n);
       toast(n === 1 ? '1 visita restaurada.' : n + ' visitas restauradas.');
       carregar(true);
+      alterou();
       return true;
     });
   }
@@ -478,6 +501,22 @@
   }
   function link(rot, url) { return url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', texto: rot }) : null; }
 
+  /** Bloco "Projeto lido do PDF": valor, custo por hectare (R$/ha) e números do projeto. */
+  function blocoProjeto(p) {
+    if (!p) return null;
+    var rsha = L.rsPorHa(p);
+    return h('div', { class: 'bloco' }, [
+      h('h3', { texto: 'Projeto lido do PDF' }),
+      L.ehNum(p.valor_total) && p.valor_total > 0 ? par('Valor do projeto', h('span', { class: 'destaque', texto: L.fmtReais(p.valor_total) })) : null,
+      L.ehNum(p.valor_total) && p.valor_total > 0 && rsha ? par('Custo por hectare', h('span', { class: 'destaque', texto: L.fmtReais(rsha) + '/ha' })) : null,
+      par('Tipo', p.tipo), par('Pivôs', L.ehNum(p.n_pivos) ? L.fmtNum(p.n_pivos) : ''), par('Recalques', L.ehNum(p.n_recalques) ? L.fmtNum(p.n_recalques) : ''),
+      par('Área', L.ehNum(p.area_ha) ? L.fmtNum(p.area_ha, 1) + ' ha' : ''), par('Lances', L.ehNum(p.lances) ? L.fmtNum(p.lances) : ''),
+      par('Equipamento', L.ehNum(p.valor_equipamento) && p.valor_equipamento > 0 ? L.fmtReais(p.valor_equipamento) : ''),
+      par('PVC', L.ehNum(p.valor_pvc) && p.valor_pvc > 0 ? L.fmtReais(p.valor_pvc) : ''), par('Versão / data', [p.versao !== null && p.versao !== undefined ? 'v' + p.versao : '', L.dataBR(p.data)].filter(Boolean).join(' · ')),
+      p.avisos && p.avisos.length ? h('ul', { class: 'avisos' }, p.avisos.map(function (a) { return h('li', { texto: a }); })) : null,
+    ]);
+  }
+
   function abrirDetalhe(id) {
     S.aberta = id; S.editando = false;
     var corpo = h('div', { id: 'detalhe' }, []);
@@ -486,7 +525,23 @@
     renderDetalhe();
   }
 
-  function visitaAberta() { return S.visitas.filter(function (v) { return v.id === S.aberta; })[0] || null; }
+  function visitaAberta() { return S.visitas.filter(function (v) { return v.id === S.aberta; })[0] || S.extras[S.aberta] || null; }
+
+  /** Visitas conhecidas pelo app: as do feed e as que vieram só pela ficha de um negócio. */
+  function todasVisitas() {
+    var ids = {};
+    S.visitas.forEach(function (v) { ids[v.id] = true; });
+    return S.visitas.concat(Object.keys(S.extras).filter(function (i) { return !ids[i]; }).map(function (i) { return S.extras[i]; }));
+  }
+  function guardarVisitas(vs) {
+    S.visitas = L.mesclar(S.visitas, vs);
+    vs.forEach(function (v) { S.extras[v.id] = v; });
+  }
+  /** Depois de qualquer alteração: a lista de negócios fica velha e a ficha aberta (se houver) é relida. */
+  function alterou() {
+    S.negociosVelhos = true;
+    if (S.fichaId) recarregarFicha();
+  }
 
   function renderDetalhe() {
     var raiz = $('detalhe');
@@ -504,6 +559,7 @@
       par('Quando', L.quandoLongo(v.quando)), par('Vendedor', v.vendedor),
       par('Lançamento', v.lancamento && v.lancamento !== 'Campo' ? v.lancamento + (v.lancado_por ? ' (' + v.lancado_por + ')' : '') : 'Campo'),
       par('Negócio', v.negocio),
+      v.negocio || v.negocio_app ? h('div', { class: 'linha-botoes', style: 'margin-top:8px' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Ver o negócio', onclick: function () { verNegocioDaVisita(v.negocio || v.negocio_app); } })]) : null,
     ]));
 
     var tel = L.telefoneLink(v.telefone);
@@ -512,19 +568,8 @@
       par('Telefone', tel ? h('a', { href: tel, texto: v.telefone }) : v.telefone), v.prospect_novo ? par('Cadastro', 'Prospect novo') : null,
     ]));
 
-    var p = v.projeto;
-    if (p) {
-      var rsha = L.rsPorHa(p);
-      corpo.appendChild(h('div', { class: 'bloco' }, [
-        h('h3', { texto: 'Projeto lido do PDF' }),
-        L.ehNum(p.valor_total) && p.valor_total > 0 ? par('Valor do projeto', h('span', { class: 'destaque', texto: L.fmtReais(p.valor_total) })) : null,
-        L.ehNum(p.valor_total) && p.valor_total > 0 && rsha ? par('Custo por hectare', h('span', { class: 'destaque', texto: L.fmtReais(rsha) + '/ha' })) : null,
-        par('Tipo', p.tipo), par('Pivôs', L.ehNum(p.n_pivos) ? L.fmtNum(p.n_pivos) : ''), par('Recalques', L.ehNum(p.n_recalques) ? L.fmtNum(p.n_recalques) : ''),
-        par('Área', L.ehNum(p.area_ha) ? L.fmtNum(p.area_ha, 1) + ' ha' : ''), par('Equipamento', L.ehNum(p.valor_equipamento) && p.valor_equipamento > 0 ? L.fmtReais(p.valor_equipamento) : ''),
-        par('PVC', L.ehNum(p.valor_pvc) && p.valor_pvc > 0 ? L.fmtReais(p.valor_pvc) : ''), par('Versão / data', [p.versao !== null ? 'v' + p.versao : '', L.dataBR(p.data)].filter(Boolean).join(' · ')),
-        p.avisos && p.avisos.length ? h('ul', { class: 'avisos' }, p.avisos.map(function (a) { return h('li', { texto: a }); })) : null,
-      ]));
-    }
+    var bp = blocoProjeto(v.projeto);
+    if (bp) corpo.appendChild(bp);
 
     var linhas = S.defs.campos.map(function (d) { return par(d.rotulo, L.textoCampo(d, c[d.key])); }).filter(Boolean);
     if (linhas.length) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: 'O que foi registrado' })].concat(linhas)));
@@ -589,7 +634,26 @@
     }
     entrada.addEventListener('input', marcar); entrada.addEventListener('change', marcar);
     get = function () { return tocado ? entrada.value : ini; };
-    return { el: rotulo([entrada]), get: get };
+    return { el: rotulo([entrada]), get: get, entrada: entrada };
+  }
+
+  /** Mostra o motivo só quando a etapa pede (ganho, perda, descarte) e só com os motivos daquela etapa. */
+  function ligarMotivo(fe, fm) {
+    if (!fe || !fm || !fe.entrada || !fm.entrada) return;
+    function aplicar(limpa) {
+      var lista = L.motivosDaEtapa(S.defs.motivos_por_etapa, fe.entrada.value);
+      fm.el.hidden = !lista;
+      Array.prototype.forEach.call(fm.entrada.options, function (o) {
+        var fora = !!lista && o.value !== '' && lista.indexOf(o.value) < 0;
+        o.hidden = fora; o.disabled = fora;
+      });
+      if (limpa && fm.entrada.value && (!lista || lista.indexOf(fm.entrada.value) < 0)) {
+        fm.entrada.value = '';
+        fm.entrada.dispatchEvent(new Event('change'));
+      }
+    }
+    fe.entrada.addEventListener('change', function () { aplicar(true); });
+    aplicar(false);
   }
 
   function renderEdicao() {
@@ -605,10 +669,11 @@
       campos[d.key] = f; grupoId.appendChild(f.el);
     });
     var grupo = h('div', { class: 'form-grupo' }, []);
-    S.defs.campos.forEach(function (d) {
+    L.camposVisiveis(S.defs.campos, v).forEach(function (d) {
       var f = campoForm(d, L.valorInicial(d, v));
       campos[d.key] = f; grupo.appendChild(f.el);
     });
+    ligarMotivo(campos.etapa, campos.motivo);
     raiz.appendChild(h('div', { class: 'folha-corpo' }, [
       h('p', { class: 'nota', texto: 'Mudanças valem para os relatórios depois da próxima rodada do Processador (até 10 min). O que foi dito na visita não pode ser deixado em branco: troque por outro valor.' }),
       grupoId, grupo, erro,
@@ -617,7 +682,7 @@
     salvar.addEventListener('click', function () {
       var form = {};
       Object.keys(campos).forEach(function (k) { form[k] = campos[k].get(); });
-      var alt = L.alteracoes(S.defs.campos, S.defs.ident, v, form);
+      var alt = L.alteracoes(L.camposVisiveis(S.defs.campos, v), S.defs.ident, v, form);
       if (!Object.keys(alt).length) { toast('Nada foi alterado.'); S.editando = false; renderDetalhe(); return; }
       salvar.disabled = true; salvar.textContent = 'Salvando…';
       api('editar', { id: v.id, alteracoes: alt }).then(function (r) {
@@ -626,10 +691,10 @@
           if (r.erro === 'codigo') { fecharTopo(); mostrarConfig(r.msg); return; }
           erro.textContent = r.msg || 'Não consegui salvar.'; erro.hidden = false; erro.scrollIntoView({ block: 'nearest' }); return;
         }
-        S.visitas = L.mesclar(S.visitas, r.visitas || []);
+        guardarVisitas(r.visitas || []);
         S.editando = false;
-        renderTudo(); renderDetalhe();
-        toast('Salvo. O BI atualiza em até 10 min.');
+        renderTudo(); renderDetalhe(); alterou();
+        toast('Salvo. O vendedor é avisado no celular. O BI atualiza em até 10 min.');
       });
     });
     raiz.appendChild(h('div', { class: 'rodape-folha' }, [h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [
@@ -641,9 +706,10 @@
 
   function abrirMenu() {
     var itens = h('div', { class: 'menu-lista' }, [
+      h('button', { type: 'button', onclick: function () { abrirLancar({ substitui: true }); } }, ['Lançar visita', h('small', { texto: 'Digitar uma visita em nome de um vendedor, com o PDF do projeto' })]),
       h('button', { type: 'button', onclick: function () { abrirLixeira(true); } }, ['Lixeira', h('small', { texto: S.lixeiraN ? S.lixeiraN + ' visita(s) excluída(s) — dá para restaurar' : 'Nenhuma visita excluída' })]),
-      h('button', { type: 'button', onclick: function () { fecharTopo(); mostrarConfig('', true); } }, ['Configurações', h('small', { texto: 'Servidor, código e endereço do BI' })]),
-      h('button', { type: 'button', onclick: function () { fecharTopo(); carregar(false); } }, ['Atualizar agora']),
+      h('button', { type: 'button', onclick: function () { fecharTopo(); mostrarConfig('', true); } }, ['Configurações', h('small', { texto: 'Servidor, código, seu nome e endereço do BI' })]),
+      h('button', { type: 'button', onclick: function () { fecharTopo(); atualizarAgora(); } }, ['Atualizar agora']),
     ]);
     abrirCamada(h('div', {}, [
       h('div', { class: 'folha-topo' }, [h('h2', { texto: 'Menu' }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]),
@@ -674,11 +740,397 @@
   }
   function nomeCurto(it) { return it.cliente || it.fazenda || '(sem identificação)'; }
 
+  /* ---------------- abas ---------------- */
+
+  function irParaAba(aba) {
+    mostrarTela(aba);
+    if (aba === 'negocios') {
+      if (!S.negocios.length || S.negociosVelhos) carregarNegocios(!!S.negocios.length); else renderNegocios();
+    }
+    if (aba === 'bi') renderBi();
+    renderLote();
+  }
+
+  function atualizarAgora() {
+    if (S.aba === 'negocios') carregarNegocios(false);
+    else carregar(false);
+  }
+
+  function urlDoBi() { return (S.cfg && S.cfg.b) || (S.dados && S.dados.bi_url) || ''; }
+
+  function renderBi() {
+    var el = limpar($('tela-bi')), url = urlDoBi();
+    el.appendChild(h('h2', { texto: 'Painel de gestão (BI)' }));
+    if (L.urlHttps(url)) {
+      el.appendChild(h('p', { texto: 'Funil, projetos, vendedores, ações e qualidade dos dados. O BI abre em outra aba do navegador e pede o código do BI, que é diferente do código deste app.' }));
+      el.appendChild(h('a', { class: 'botao-link', href: url, target: '_blank', rel: 'noopener noreferrer', texto: 'Abrir o BI' }));
+    } else {
+      el.appendChild(h('p', { texto: 'O endereço do BI ainda não foi informado. O administrador pode gravá-lo no servidor (propriedade BI_URL do script) para valer para todos, ou você pode digitá-lo em ⋮ → Configurações.' }));
+    }
+  }
+
+  /* ---------------- negócios ---------------- */
+
+  function carregarNegocios(silencioso) {
+    if (S.carregandoNeg || !S.cfg) return Promise.resolve();
+    S.carregandoNeg = true;
+    $('btn-atualizar').disabled = true;
+    if (!silencioso) limpar($('neg-lista')).appendChild(h('div', { class: 'carregando', texto: 'Carregando negócios…' }));
+    return api('negocios').then(function (r) {
+      S.carregandoNeg = false;
+      $('btn-atualizar').disabled = false;
+      if (!r.ok) {
+        if (r.erro === 'codigo' || r.erro === 'sem_codigo') { mostrarConfig(r.msg); return; }
+        if (!S.negocios.length) limpar($('neg-lista')).appendChild(h('div', { class: 'vazio', texto: r.msg || 'Não consegui carregar os negócios.' }));
+        else toast(r.msg || 'Não consegui atualizar os negócios.', true);
+        return;
+      }
+      S.negocios = r.negocios || [];
+      S.negInfo = { total: r.total || 0, truncado: !!r.truncado, etapas: r.etapas || [] };
+      S.negociosVelhos = false;
+      renderNegocios();
+    });
+  }
+
+  function renderNegociosFiltros() {
+    var sv = $('neg-vendedor'), se = $('neg-etapa');
+    var donos = {};
+    S.negocios.forEach(function (n) { if (n.vendedor) donos[n.vendedor] = true; });
+    var lista = Object.keys(donos).sort(function (a, b) { return a.localeCompare(b); });
+    limpar(sv); sv.appendChild(h('option', { value: '', texto: 'Dono: todos' }));
+    lista.forEach(function (n) { sv.appendChild(h('option', { value: n, texto: n })); });
+    sv.value = lista.indexOf(S.negFiltro.vendedor) >= 0 ? S.negFiltro.vendedor : '';
+    S.negFiltro.vendedor = sv.value;
+    limpar(se); se.appendChild(h('option', { value: '', texto: 'Etapa: todas' }));
+    S.negInfo.etapas.forEach(function (e) { se.appendChild(h('option', { value: e, texto: L.rotuloEtapa(S.defs.campos, e) })); });
+    if (S.negocios.some(function (n) { return !n.etapa; })) se.appendChild(h('option', { value: '__sem__', texto: 'Sem etapa' }));
+    se.value = Array.prototype.some.call(se.options, function (o) { return o.value === S.negFiltro.etapa; }) ? S.negFiltro.etapa : '';
+    S.negFiltro.etapa = se.value;
+  }
+
+  function renderNegocios() {
+    renderNegociosFiltros();
+    var vis = L.filtrarNegocios(S.negocios, S.negFiltro), el = limpar($('neg-lista')), res = limpar($('neg-resumo'));
+    res.appendChild(h('span', { texto: (vis.length === 1 ? '1 negócio' : vis.length + ' negócios') + (S.negInfo.truncado ? ' (os ' + S.negocios.length + ' mais recentes de ' + S.negInfo.total + ')' : '') }));
+    if (!vis.length) { el.appendChild(h('div', { class: 'vazio', texto: S.negocios.length ? 'Nenhum negócio com esses filtros.' : 'Nenhum negócio ainda.' })); return; }
+    vis.slice(0, S.negLimite).forEach(function (n) { el.appendChild(cartaoNegocio(n)); });
+    if (vis.length > S.negLimite) {
+      el.appendChild(h('button', { type: 'button', class: 'b-sec mais', texto: 'Mostrar mais (' + (vis.length - S.negLimite) + ' restantes)', onclick: function () { S.negLimite += 100; renderNegocios(); } }));
+    }
+  }
+
+  function cartaoNegocio(n) {
+    var sub = [n.cliente ? n.fazenda : '', n.municipio].filter(Boolean).join(' · ');
+    var meta = [h('span', { class: 'selo neutro', texto: L.rotuloEtapa(S.defs.campos, n.etapa) })];
+    if (n.vendedor) meta.push(h('span', { texto: n.vendedor }));
+    if (n.probabilidade) meta.push(h('span', { 'aria-label': 'Probabilidade ' + n.probabilidade + ' de 5', texto: L.estrelas(n.probabilidade) }));
+    if (n.ultima) meta.push(h('span', { texto: 'visita ' + L.quandoCurto(n.ultima) }));
+    var valor = L.textoValorProjeto({ valor_total: n.valor_total, rs_ha: n.rs_ha, area_ha: n.area_ha });
+    var prox = n.proxima_acao ? h('div', { class: 'v-prox' }, [h('b', { texto: 'Próxima ação: ' }), n.proxima_acao + (n.proxima_acao_data ? ' (' + L.dataBR(n.proxima_acao_data) + ')' : '')]) : null;
+    var c = h('article', { class: 'neg', role: 'button', tabindex: '0', 'aria-label': 'Abrir negócio ' + (n.cliente || n.fazenda || n.id) }, [
+      h('div', { class: 'v-nome', texto: n.cliente || n.fazenda || '(sem identificação)' }),
+      sub ? h('div', { class: 'v-sub', texto: sub }) : null,
+      h('div', { class: 'v-meta' }, meta),
+      valor ? h('div', { class: 'v-valor', texto: valor }) : null, prox,
+    ]);
+    var abrir = function () { abrirNegocio(n.id); };
+    c.addEventListener('click', abrir);
+    c.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); abrir(); } });
+    return c;
+  }
+
+  /* ---------------- ficha do negócio ---------------- */
+
+  /** Da visita aberta para o negócio dela. A ficha por baixo (se houver) é do mesmo negócio: basta fechar a visita. */
+  function verNegocioDaVisita(id) {
+    if (S.fichaId) { fecharTopo(); return; }
+    abrirNegocio(id, true);
+  }
+
+  function abrirNegocio(id, substitui) {
+    if (!id) return;
+    S.fichaId = id; S.ficha = null;
+    abrirCamada(h('div', { id: 'ficha' }, []), { cheia: true, substitui: !!substitui, aoFechar: function () { S.fichaId = null; S.ficha = null; } });
+    recarregarFicha();
+  }
+
+  function recarregarFicha() {
+    var raiz = $('ficha');
+    if (!raiz || !S.fichaId) return Promise.resolve();
+    var id = S.fichaId;
+    if (!S.ficha) { limpar(raiz); raiz.appendChild(h('div', { class: 'carregando', texto: 'Carregando o negócio…' })); }
+    return api('negocio', { id: id }).then(function (r) {
+      if (S.fichaId !== id || !$('ficha')) return;
+      if (!r.ok) {
+        if (r.erro === 'codigo') { mostrarConfig(r.msg); return; }
+        if (S.ficha) { toast(r.msg || 'Não consegui atualizar a ficha.', true); return; }
+        limpar($('ficha')).appendChild(h('div', { class: 'vazio', texto: r.msg || 'Não consegui abrir o negócio.' }));
+        $('ficha').appendChild(h('div', { class: 'rodape-folha' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Fechar', onclick: fecharTopo })]));
+        return;
+      }
+      S.ficha = r;
+      guardarVisitas(r.visitas || []);
+      renderFicha();
+    });
+  }
+
+  function renderFicha() {
+    var raiz = $('ficha'), r = S.ficha;
+    if (!raiz || !r) return;
+    var n = r.negocio, off = S.offline || S.ocupado, c = n.campos || {};
+    limpar(raiz);
+    raiz.appendChild(h('div', { class: 'folha-topo' }, [h('h2', { texto: n.cliente || n.fazenda || '(sem identificação)' }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]));
+    var corpo = h('div', { class: 'folha-corpo' }, []);
+    if (n.importado) corpo.appendChild(h('div', { class: 'aviso-bloco', texto: 'Negócio importado do 3C. A identificação dele não é corrigida por aqui; lance uma visita nova para atualizá-lo.' }));
+    else if (!n.consolidado) corpo.appendChild(h('div', { class: 'aviso-bloco', texto: 'Este negócio ainda não entrou nos relatórios: só tem visita pendente. Libere a visita para ele ser consolidado.' }));
+    var tel = L.telefoneLink(n.telefone);
+    corpo.appendChild(h('div', { class: 'bloco' }, [
+      h('h3', { texto: 'Negócio' }), par('Cliente', n.cliente), par('Fazenda', n.fazenda), par('Município', n.municipio),
+      par('Telefone', tel ? h('a', { href: tel, texto: n.telefone }) : n.telefone), par('Dono (carteira)', n.dono || n.vendedor),
+      par('Etapa', c.etapa ? L.rotuloEtapa(S.defs.campos, c.etapa) : ''), par('Visitas', n.n_visitas ? String(n.n_visitas) : ''),
+      par('Primeira / última', [L.quandoCurto(n.primeira), L.quandoCurto(n.ultima)].filter(Boolean).join(' → ')), par('Código', n.id),
+      n.gps ? par('Local', link('Ver no mapa' + (n.gps.prec ? ' (±' + Math.round(n.gps.prec) + ' m)' : ''), L.mapaUrl(n.gps))) : null,
+    ]));
+    var bp = blocoProjeto(n.projeto);
+    if (bp) corpo.appendChild(bp);
+    var linhas = S.defs.campos.map(function (d) { return par(d.rotulo, L.textoCampo(d, c[d.key])); }).filter(Boolean);
+    if (linhas.length) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: 'Situação atual do negócio' })].concat(linhas)));
+
+    var itens = (r.visitas || []).map(function (v) {
+      var botao = h('button', { type: 'button', class: 'item-visita' }, [
+        h('div', { class: 't' }, [h('span', { class: 'selo ' + v.status, texto: v.status }), h('span', { texto: L.quandoCurto(v.quando) }), h('span', { texto: v.vendedor }),
+          v.lancamento && v.lancamento !== 'Campo' ? h('span', { class: 'selo neutro', texto: v.lancamento }) : null]),
+        v.campos && v.campos.assunto ? h('div', { class: 'd', texto: v.campos.assunto }) : (v.pdf_nome ? h('div', { class: 'd', texto: 'PDF: ' + v.pdf_nome }) : null),
+      ]);
+      botao.addEventListener('click', function () { abrirDetalhe(v.id); });
+      return botao;
+    });
+    corpo.appendChild(h('div', { class: 'bloco largo' }, [h('h3', { texto: 'Visitas' + (r.mais_visitas ? ' (as ' + r.visitas.length + ' mais recentes)' : '') })].concat(itens.length ? itens : [h('div', { class: 'nota', texto: 'Nenhuma visita.' })])));
+    if (r.historico && r.historico.length) {
+      corpo.appendChild(h('div', { class: 'bloco largo' }, [h('h3', { texto: 'Histórico' })].concat(r.historico.map(function (x) {
+        return h('div', { class: 'hist-item' }, [h('small', { texto: [x.quando, x.tipo, x.vendedor].filter(Boolean).join(' · ') }), x.texto]);
+      }))));
+    }
+    raiz.appendChild(corpo);
+    raiz.appendChild(h('div', { class: 'rodape-folha' }, [
+      h('div', { class: 'linha-botoes', style: 'margin-top:4px' }, [
+        h('button', { type: 'button', class: 'b-pri', texto: 'Lançar visita', disabled: off, onclick: function () { abrirLancar({ negocio: n.id, vendedor: n.dono || n.vendedor }); } }),
+        h('button', { type: 'button', class: 'b-sec', texto: 'Anexar PDF do projeto', disabled: off, onclick: function () { abrirLancar({ negocio: n.id, vendedor: n.dono || n.vendedor, pdf: true }); } }),
+        h('button', { type: 'button', class: 'b-sec', texto: 'Corrigir identificação', disabled: off || n.importado, onclick: function () { abrirIdentNegocio(n); } }),
+      ]),
+    ]));
+  }
+
+  function abrirIdentNegocio(n) {
+    var campos = {}, grupo = h('div', { class: 'form-grupo' }, []);
+    S.defs.ident.forEach(function (d) {
+      var f = campoForm({ key: d.key, tipo: 'texto', rotulo: d.rotulo }, String(n[d.key] || ''));
+      campos[d.key] = f; grupo.appendChild(f.el);
+    });
+    var erro = h('div', { class: 'erro-form', hidden: true });
+    var salvar = h('button', { type: 'button', class: 'b-pri', texto: 'Salvar' });
+    salvar.addEventListener('click', function () {
+      var ident = {};
+      Object.keys(campos).forEach(function (k) { var v = campos[k].get(); if (!L.igualValor(n[k], v)) ident[k] = String(v).trim(); });
+      if (!Object.keys(ident).length) { toast('Nada foi alterado.'); fecharTopo(); return; }
+      salvar.disabled = true; salvar.textContent = 'Salvando…';
+      api('editar_negocio', { negocio: n.id, ident: ident }).then(function (r) {
+        salvar.disabled = false; salvar.textContent = 'Salvar';
+        if (!r.ok) { erro.textContent = r.msg || 'Não consegui salvar.'; erro.hidden = false; return; }
+        fecharTopo();
+        toast('Identificação corrigida em ' + r.visitas_afetadas + (r.visitas_afetadas === 1 ? ' visita.' : ' visitas.') + ' O vendedor é avisado no celular.');
+        carregar(true); alterou();
+      });
+    });
+    ['input', 'change'].forEach(function (ev) { grupo.addEventListener(ev, function () { erro.hidden = true; }, true); });
+    abrirCamada(h('div', {}, [
+      h('div', { class: 'folha-topo' }, [h('h2', { texto: 'Corrigir identificação' }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]),
+      h('div', { class: 'folha-corpo' }, [h('p', { class: 'nota', texto: 'A correção vale para todas as visitas deste negócio (menos as importadas do 3C).' }), grupo, erro]),
+      h('div', { class: 'rodape-folha' }, [h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Cancelar', onclick: fecharTopo }), salvar])]),
+    ]), { cheia: true, alta: true });
+  }
+
+  /* ---------------- lançar visita (e/ou anexar o PDF do projeto) ---------------- */
+
+  var GRUPOS_LANCAR = [
+    ['A visita', ['assunto', 'etapa', 'motivo', 'probabilidade', 'previsao_compra', 'proxima_acao', 'proxima_acao_data']],
+    ['Concorrência e pagamento', ['concorrente', 'concorrente_nome', 'pagamento_tipo', 'pagamento_detalhe']],
+  ];
+
+  function lerBase64(arquivo) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { var t = String(fr.result || ''); var i = t.indexOf(','); resolve(i >= 0 ? t.slice(i + 1) : ''); };
+      fr.onerror = function () { reject(new Error('Não consegui ler o arquivo.')); };
+      fr.readAsDataURL(arquivo);
+    });
+  }
+
+  function novoRegistroId() {
+    try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (e) { /* sem uuid */ }
+    return (Date.now().toString(16) + '-' + Math.random().toString(16).slice(2, 14) + '-' + Math.random().toString(16).slice(2, 10)).replace(/[^a-z0-9-]/g, '0');
+  }
+
+  /** opts: { negocio (id fixo), vendedor (sugerido), pdf (true = abre pedindo o PDF), substitui } */
+  function abrirLancar(opts) {
+    opts = opts || {};
+    if (S.offline) { toast('Sem conexão: não dá para lançar agora.', true); return; }
+    var registroId = novoRegistroId();
+    var st = { negocio: opts.negocio || 'NOVO', pdf: null, lendo: false };
+    var vendedores = (S.dados && S.dados.vendedores) || [];
+    var fixo = !!opts.negocio;
+    var info = fixo ? (S.negocios.filter(function (x) { return x.id === opts.negocio; })[0] || (S.ficha && S.ficha.negocio && S.ficha.negocio.id === opts.negocio ? S.ficha.negocio : null)) : null;
+
+    var selVend = h('select', { id: 'lc-vendedor' }, [h('option', { value: '', texto: '— escolha o vendedor —' })].concat(vendedores.map(function (n) { return h('option', { value: n, texto: n }); })));
+    selVend.value = vendedores.indexOf(opts.vendedor) >= 0 ? opts.vendedor : '';
+    var inData = h('input', { type: 'date', id: 'lc-data', value: L.hojeISO(), max: L.hojeISO() });
+    var inHora = h('input', { type: 'time', id: 'lc-hora' });
+    var inCli = h('input', { type: 'text', id: 'lc-cliente', maxlength: '120', autocomplete: 'off' });
+    var inFaz = h('input', { type: 'text', id: 'lc-fazenda', maxlength: '120', autocomplete: 'off' });
+    var inMun = h('input', { type: 'text', id: 'lc-municipio', maxlength: '120', autocomplete: 'off' });
+    var inTel = h('input', { type: 'text', id: 'lc-telefone', maxlength: '40', inputmode: 'tel', autocomplete: 'off', value: info ? info.telefone || '' : '' });
+    var erro = h('div', { class: 'erro-form', id: 'lc-erro', hidden: true });
+
+    // --- negócio: fixo (vindo da ficha) ou escolhido numa lista com busca ---
+    var blocoNeg = h('div', { class: 'bloco largo' }, [h('h3', { texto: 'Negócio' })]);
+    var blocoIdent = h('div', { class: 'bloco largo' }, []);
+    var selNeg = null;
+    function atualizarIdent() {
+      var novo = st.negocio === 'NOVO';
+      limpar(blocoIdent);
+      blocoIdent.appendChild(h('h3', { texto: novo ? 'Cliente novo' : 'Contato' }));
+      if (novo) {
+        blocoIdent.appendChild(h('label', { class: 'campo' }, [h('span', {}, ['Cliente ', h('span', { class: 'obrig', texto: '*' })]), inCli]));
+        blocoIdent.appendChild(h('label', { class: 'campo' }, ['Fazenda', inFaz]));
+        blocoIdent.appendChild(h('label', { class: 'campo' }, ['Município', inMun]));
+      }
+      blocoIdent.appendChild(h('label', { class: 'campo' }, [novo ? 'Telefone (opcional)' : 'Telefone (só altere para corrigir)', inTel]));
+    }
+    function nomeNeg(n) { return n ? [n.cliente, n.fazenda].filter(Boolean).join(' — ') || n.id : opts.negocio; }
+    if (fixo) {
+      blocoNeg.appendChild(h('div', { class: 'par' }, [h('span', { class: 'k', texto: 'Lançar em' }), h('span', { class: 'v', texto: nomeNeg(info) })]));
+    } else {
+      var busca = h('input', { type: 'search', placeholder: 'Buscar negócio existente…', autocomplete: 'off', 'aria-label': 'Buscar negócio' });
+      selNeg = h('select', { id: 'lc-negocio' }, []);
+      var preencher = function () {
+        var atual = selNeg.value || st.negocio || 'NOVO';
+        limpar(selNeg);
+        selNeg.appendChild(h('option', { value: 'NOVO', texto: '➕ Novo negócio (cliente novo)' }));
+        L.filtrarNegocios(S.negocios, { busca: busca.value }).slice(0, 200).forEach(function (n) { selNeg.appendChild(h('option', { value: n.id, texto: n.rotulo || nomeNeg(n) })); });
+        selNeg.value = Array.prototype.some.call(selNeg.options, function (o) { return o.value === atual; }) ? atual : 'NOVO';
+        mudou();
+      };
+      var mudou = function () {
+        var antes = st.negocio;
+        st.negocio = selNeg.value || 'NOVO';
+        if (antes !== st.negocio) {
+          var n = S.negocios.filter(function (x) { return x.id === st.negocio; })[0];
+          inTel.value = n ? n.telefone || '' : '';
+          if (n && !selVend.value && vendedores.indexOf(n.vendedor) >= 0) selVend.value = n.vendedor;
+          atualizarIdent();
+        }
+      };
+      selNeg.addEventListener('change', mudou);
+      var tb = null;
+      busca.addEventListener('input', function () { clearTimeout(tb); tb = setTimeout(preencher, 150); });
+      blocoNeg.appendChild(busca); blocoNeg.appendChild(selNeg);
+      if (!S.negocios.length) carregarNegocios(true).then(preencher);
+      preencher();
+    }
+    atualizarIdent();
+
+    // --- campos da visita (só o que for tocado vai; o resto o negócio mantém) ---
+    var defs = S.defs.campos.filter(function (d) { return !d.legado; });
+    var fs = {};
+    defs.forEach(function (d) {
+      var dd = d.key === 'assunto' ? Object.assign({}, d, { rotulo: d.rotulo + ' *' }) : d;
+      fs[d.key] = campoForm(dd, d.tipo === 'multi' ? [] : '');
+    });
+    ligarMotivo(fs.etapa, fs.motivo);
+    var usados = {};
+    var grupos = GRUPOS_LANCAR.map(function (g) {
+      var caixa = h('div', { class: 'form-grupo' }, [h('h3', { style: 'margin:12px 0 0;font-size:.78rem;text-transform:uppercase;letter-spacing:.6px;color:var(--txt2)', texto: g[0] })]);
+      g[1].forEach(function (k) { if (fs[k]) { caixa.appendChild(fs[k].el); usados[k] = true; } });
+      return caixa;
+    });
+    var outros = h('div', { class: 'form-grupo' }, [h('h3', { style: 'margin:12px 0 0;font-size:.78rem;text-transform:uppercase;letter-spacing:.6px;color:var(--txt2)', texto: 'Outros' })]);
+    defs.forEach(function (d) { if (!usados[d.key]) outros.appendChild(fs[d.key].el); });
+    grupos.push(outros);
+
+    // --- PDF ---
+    var inPdf = h('input', { type: 'file', id: 'lc-pdf', accept: 'application/pdf,.pdf' });
+    var escolhido = h('div', { class: 'pdf-escolhido', hidden: true });
+    inPdf.addEventListener('change', function () {
+      st.pdf = null; escolhido.hidden = true; erro.hidden = true;
+      var f = inPdf.files && inPdf.files[0];
+      if (!f) return;
+      if (f.size > 12 * 1024 * 1024) { erro.textContent = 'PDF grande demais (máximo 12 MB).'; erro.hidden = false; inPdf.value = ''; return; }
+      st.lendo = true;
+      lerBase64(f).then(function (b64) {
+        st.lendo = false;
+        if (b64.indexOf('JVBER') !== 0) { erro.textContent = 'O arquivo escolhido não é um PDF.'; erro.hidden = false; inPdf.value = ''; return; }
+        st.pdf = { nome: f.name, b64: b64 };
+        escolhido.textContent = 'PDF escolhido: ' + f.name + ' (' + L.fmtNum(f.size / 1024 / 1024, 1) + ' MB)';
+        escolhido.hidden = false;
+      }, function (e) { st.lendo = false; erro.textContent = e.message; erro.hidden = false; inPdf.value = ''; });
+    });
+    var blocoPdf = h('div', { class: 'bloco largo' }, [h('h3', { texto: 'PDF do projeto (valor, R$/ha, área e pivôs são lidos dele)' }), inPdf, escolhido,
+      h('p', { class: 'nota', texto: 'Use o nome padrão: Cliente - Fazenda - vNN - data. Sem PDF, escreva ao menos o que foi tratado na visita.' })]);
+
+    var salvar = h('button', { type: 'button', class: 'b-pri', id: 'lc-salvar', texto: 'Lançar visita' });
+    salvar.addEventListener('click', function () {
+      if (st.lendo) { erro.textContent = 'Aguarde o PDF terminar de carregar.'; erro.hidden = false; return; }
+      var form = { vendedor: selVend.value, negocio: st.negocio, data: inData.value, hora: inHora.value,
+        ident: { cliente: inCli.value, fazenda: inFaz.value, municipio: inMun.value, telefone: inTel.value }, campos: {}, pdf: st.pdf };
+      Object.keys(fs).forEach(function (k) { form.campos[k] = fs[k].get(); });
+      var falha = L.erroLancamento(form, S.defs.motivos_por_etapa, L.hojeISO());
+      if (falha) { erro.textContent = falha; erro.hidden = false; erro.scrollIntoView({ block: 'nearest' }); return; }
+      erro.hidden = true;
+      salvar.disabled = true; salvar.textContent = st.pdf ? 'Enviando o PDF…' : 'Lançando…';
+      api('lancar', L.pedidoLancamento(form, registroId), 180000).then(function (r) {
+        salvar.disabled = false; salvar.textContent = 'Lançar visita';
+        if (!r.ok) {
+          if (r.erro === 'codigo') { fecharTopo(); mostrarConfig(r.msg); return; }
+          erro.textContent = (r.msg || 'Não consegui lançar.') + (r.erro === 'rede' ? ' Pode tentar de novo: o mesmo lançamento não duplica.' : ''); erro.hidden = false; erro.scrollIntoView({ block: 'nearest' }); return;
+        }
+        fecharTopo();
+        toast(r.repetido ? 'Este lançamento já tinha sido recebido.' : 'Lançado. Entra liberado no CRM em até 10 minutos.');
+        alterou(); carregar(true);
+      });
+    });
+
+    var corpo = h('div', { class: 'folha-corpo' }, [
+      h('div', { class: 'bloco largo' }, [h('h3', { texto: 'Quem e quando' }),
+        h('label', { class: 'campo' }, [h('span', {}, ['Em nome do vendedor ', h('span', { class: 'obrig', texto: '*' })]), selVend]),
+        h('label', { class: 'campo' }, [h('span', {}, ['Data da visita ', h('span', { class: 'obrig', texto: '*' })]), inData]),
+        h('label', { class: 'campo' }, ['Hora (opcional)', inHora])]),
+      blocoNeg, blocoIdent,
+    ].concat(grupos, [blocoPdf, erro]));
+    // o aviso de erro some assim que o usuário mexe em qualquer campo (fase de captura: não apaga o erro do PDF, que é posto depois)
+    ['input', 'change'].forEach(function (ev) { corpo.addEventListener(ev, function () { erro.hidden = true; }, true); });
+    abrirCamada(h('div', {}, [
+      h('div', { class: 'folha-topo' }, [h('h2', { texto: opts.pdf ? 'Anexar PDF do projeto' : 'Lançar visita' }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]),
+      h('p', { class: 'nota', style: 'padding:6px 16px 0', texto: 'A visita nasce liberada, sem GPS, na data informada, e o vendedor é avisado no celular. Deixe em branco o que não mudou: o negócio mantém o valor atual.' }),
+      corpo,
+      h('div', { class: 'rodape-folha' }, [h('div', { class: 'linha-botoes', style: 'margin-top:4px' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Cancelar', onclick: fecharTopo }), salvar])]),
+    ]), { cheia: true, alta: !opts.substitui, substitui: !!opts.substitui });
+    if (opts.pdf) setTimeout(function () { try { inPdf.focus(); } catch (e) { /* sem foco */ } }, 50);
+  }
+
   /* ---------------- eventos e partida ---------------- */
 
   function ligarEventos() {
-    $('btn-atualizar').addEventListener('click', function () { carregar(false); });
+    $('btn-atualizar').addEventListener('click', atualizarAgora);
     $('btn-menu').addEventListener('click', abrirMenu);
+    $('btn-lancar').addEventListener('click', function () { abrirLancar(); });
+    $('abas').addEventListener('click', function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest('button[data-aba]') : null;
+      if (b) irParaAba(b.getAttribute('data-aba'));
+    });
+    var tn = null;
+    $('neg-busca').addEventListener('input', function () { clearTimeout(tn); tn = setTimeout(function () { S.negFiltro.busca = $('neg-busca').value; S.negLimite = 100; renderNegocios(); }, 150); });
+    $('neg-vendedor').addEventListener('change', function () { S.negFiltro.vendedor = $('neg-vendedor').value; S.negLimite = 100; renderNegocios(); });
+    $('neg-etapa').addEventListener('change', function () { S.negFiltro.etapa = $('neg-etapa').value; S.negLimite = 100; renderNegocios(); });
     var tb = null;
     $('busca').addEventListener('input', function () { clearTimeout(tb); tb = setTimeout(function () { S.filtro.busca = $('busca').value; renderLista(); }, 150); });
     $('filtro-vendedor').addEventListener('change', function () { S.filtro.vendedor = $('filtro-vendedor').value; renderLista(); });
@@ -698,7 +1150,7 @@
       confirmar('Excluir visitas', 'Excluir ' + (ids.length === 1 ? '1 visita' : ids.length + ' visitas') + '? Saem da lista e dos relatórios, ficam na lixeira e podem ser restauradas.', 'Excluir', true).then(function (ok) { if (ok) excluirVisitas(ids); });
     });
     $('lote-limpar').addEventListener('click', function () { S.sel = {}; renderLista(); renderLote(); });
-    window.addEventListener('online', function () { if (S.cfg) { faixa(''); S.offline = false; carregar(true); } });
+    window.addEventListener('online', function () { if (S.cfg) { faixa(''); S.offline = false; carregar(true); if (S.aba === 'negocios') carregarNegocios(true); } });
     window.addEventListener('offline', function () { if (S.cfg) { S.offline = true; faixa('Sem conexão. Alterações ficam indisponíveis até voltar a internet.', false); renderTudo(); } });
     document.addEventListener('visibilitychange', function () { if (!document.hidden && S.cfg && Date.now() - S.ultimaCarga > 20000 && $('tela-config').hidden) carregar(true); });
     setInterval(function () { if (!document.hidden && S.cfg && !S.ocupado && !S.editando && $('tela-config').hidden && navigator.onLine !== false) carregar(true); }, 60000);
@@ -717,6 +1169,7 @@
       mostrarConfig(/cfg=/.test(hashOriginal) && !doHash ? 'O link de configuração está incompleto ou inválido. Digite os dados abaixo.' : '');
       return;
     }
+    if (!L.nomeOperador(S.cfg.o)) { mostrarConfig('Esta versão registra quem altera cada coisa. Informe o seu nome para continuar (o código e o endereço já estão salvos).'); return; }
     var cache = lerLS(CH_FEED);
     if (cache && cache.dados) { aplicarDados(cache.dados, true); S.idsVistos = S.visitas.map(function (v) { return v.id; }); }
     mostrarTela('feed');
