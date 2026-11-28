@@ -1,7 +1,7 @@
 {
-  "name": "CRM Irrigação · Administrador",
-  "short_name": "CRM Admin",
-  "description": "Libera, rejeita, edita e exclui visitas do CRM de Irrigação da Copasul.",
+  "name": "CRM Irrigação · Gestão",
+  "short_name": "CRM Gestão",
+  "description": "Libera, edita e lança visitas, vê os negócios e abre o BI do CRM de Irrigação da Copasul (perfis Administrador e Escritório).",
   "lang": "pt-BR",
   "start_url": "./",
   "scope": "./",
