@@ -2,18 +2,19 @@
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.1.0';
+  var VERSAO_APP = '1.2.0';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
 
   var S = {
-    cfg: null, dados: null, visitas: [], defs: { campos: [], ident: [], motivos_por_etapa: {} },
+    cfg: null, dados: null, visitas: [], defs: { campos: [], ident: [], motivos_por_etapa: {}, etapas: [] },
     filtro: { status: 'Pendente', vendedor: '', busca: '' }, sel: {},
     offline: false, carregando: false, ocupado: false, ultimaCarga: 0, idsVistos: null,
     aberta: null, editando: false, lixeiraN: 0, camadaDetalhe: null,
     aba: 'visitas', perfil: '', extras: {},
     negocios: [], negInfo: { total: 0, truncado: false, etapas: [] }, negFiltro: { busca: '', vendedor: '', etapa: '' }, negLimite: 100,
     negociosVelhos: false, carregandoNeg: false, fichaId: null, ficha: null,
+    selNeg: {}, ajustesEnviados: {},
   };
 
   /* ---------------- utilidades ---------------- */
@@ -161,6 +162,7 @@
     $('tela-bi').hidden = conf || qual !== 'bi';
     $('abas').hidden = conf;
     $('barra-lote').hidden = conf || qual !== 'visitas' || !Object.keys(S.sel).length;
+    $('barra-neg').hidden = conf || qual !== 'negocios' || !Object.keys(S.selNeg).length;
     $('btn-atualizar').hidden = conf || qual === 'bi';
     $('btn-menu').hidden = conf;
     $('btn-lancar').hidden = conf;
@@ -233,7 +235,7 @@
     confirmar('Sair deste aparelho', 'O endereço, o código e os dados guardados neste aparelho serão apagados. Nada muda na planilha.', 'Sair', true).then(function (ok) {
       if (!ok) return;
       apagarLS(CH_CFG); apagarLS(CH_FEED);
-      S.cfg = null; S.dados = null; S.visitas = []; S.sel = {}; S.idsVistos = null; S.perfil = ''; S.extras = {}; S.negocios = []; S.aba = 'visitas';
+      S.cfg = null; S.dados = null; S.visitas = []; S.sel = {}; S.idsVistos = null; S.perfil = ''; S.extras = {}; S.negocios = []; S.selNeg = {}; S.ajustesEnviados = {}; S.aba = 'visitas';
       try { if (navigator.clearAppBadge) navigator.clearAppBadge(); } catch (e) { /* sem selo */ }
       document.title = 'CRM Irrigação';
       faixa('');
@@ -562,6 +564,8 @@
       v.negocio || v.negocio_app ? h('div', { class: 'linha-botoes', style: 'margin-top:8px' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Ver o negócio', onclick: function () { verNegocioDaVisita(v.negocio || v.negocio_app); } })]) : null,
     ]));
 
+    if (v.ajuste) corpo.appendChild(h('div', { class: 'aviso-bloco', texto: 'Alteração feita pelo escritório (Editar negócio): só os campos alterados aparecem aqui. Excluir esta linha desfaz a alteração.' }));
+    else if (v.lancamento === 'Importação') corpo.appendChild(h('div', { class: 'aviso-bloco', texto: v.atualizacao_3c ? 'Atualização vinda da planilha do 3C. Não é alterada por aqui.' : 'Visita importada do 3C. Não é alterada por aqui.' }));
     var tel = L.telefoneLink(v.telefone);
     corpo.appendChild(h('div', { class: 'bloco' }, [
       h('h3', { texto: 'Cliente' }), par('Cliente', v.cliente), par('Fazenda', v.fazenda), par('Município', v.municipio),
@@ -571,8 +575,9 @@
     var bp = blocoProjeto(v.projeto);
     if (bp) corpo.appendChild(bp);
 
-    var linhas = S.defs.campos.map(function (d) { return par(d.rotulo, L.textoCampo(d, c[d.key])); }).filter(Boolean);
-    if (linhas.length) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: 'O que foi registrado' })].concat(linhas)));
+    var areaV = v.projeto && L.ehNum(v.projeto.area_ha) ? Number(v.projeto.area_ha) : null;
+    var linhas = S.defs.campos.map(function (d) { return par(d.rotulo, L.textoCampoHa(d, c[d.key], areaV)); }).filter(Boolean);
+    if (linhas.length) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: v.ajuste ? 'O que foi alterado' : 'O que foi registrado' })].concat(linhas)));
     if (v.revisar) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: 'A conferir' }), h('div', { class: 'par' }, [h('span', { class: 'v', texto: v.revisar })])]));
 
     var links = [link('Abrir PDF do projeto', L.linkSeguro(v.pdf_url)), link('Abrir pasta', L.linkSeguro(v.pasta_url)),
@@ -586,6 +591,21 @@
     raiz.appendChild(corpo);
 
     var off = S.offline || S.ocupado;
+    if (v.lancamento === 'Importação' && !v.ajuste) {
+      raiz.appendChild(h('div', { class: 'rodape-folha' }, [h('div', { class: 'linha-botoes', style: 'margin-top:4px' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Fechar', onclick: fecharTopo })])]));
+      return;
+    }
+    if (v.ajuste) {
+      raiz.appendChild(h('div', { class: 'rodape-folha' }, [
+        h('div', { class: 'linha-botoes', style: 'margin-top:4px' }, [
+          h('button', { type: 'button', class: 'b-sec', texto: 'Fechar', onclick: fecharTopo }),
+          h('button', { type: 'button', class: 'b-perigo', texto: 'Desfazer este ajuste', disabled: off, onclick: function () {
+            confirmar('Desfazer ajuste', 'O negócio volta aos valores de antes do ajuste na próxima rodada do Processador (até 10 min). O vendedor é avisado. A linha fica na lixeira.', 'Desfazer', true).then(function (ok) { if (ok) { fecharTopo(); excluirVisitas([v.id]); } });
+          } }),
+        ]),
+      ]));
+      return;
+    }
     var botStatus = [];
     if (v.status !== 'Liberada') botStatus.push(h('button', { type: 'button', class: 'b-ok', texto: 'Liberar', disabled: off, onclick: function () { aplicarStatus([v.id], 'Liberada'); } }));
     if (v.status !== 'Rejeitada') botStatus.push(h('button', { type: 'button', class: 'b-no', texto: 'Rejeitar', disabled: off, onclick: function () { aplicarStatus([v.id], 'Rejeitada'); } }));
@@ -604,8 +624,12 @@
 
   /* ---------------- edição ---------------- */
 
-  /** Um campo do formulário. get() devolve o valor original enquanto o campo não for tocado (evita falsas mudanças). */
-  function campoForm(def, ini) {
+  /**
+   * Um campo do formulário. get() devolve o valor original enquanto o campo não for tocado (evita falsas mudanças).
+   * opts.area: área do projeto em ha (número ou função) — nos campos de valor mostra o R$/ha logo abaixo.
+   */
+  function campoForm(def, ini, opts) {
+    opts = opts || {};
     var tocado = false, el, get;
     var marcar = function () { tocado = true; };
     var rotulo = function (extra) { return h('label', { class: 'campo' }, [def.rotulo].concat(extra)); };
@@ -616,12 +640,13 @@
       get = function () { return tocado ? caixas.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }) : ini; };
       return { el: el, get: get };
     }
-    var entrada;
+    var entrada, dica = null, refresh = null;
     if (def.tipo === 'opcoes' || def.tipo === 'estrelas' || def.tipo === 'sim_nao') {
       var ops = def.tipo === 'opcoes' ? def.opcoes.map(function (o) { return [o.v, o.t]; })
         : def.tipo === 'estrelas' ? [1, 2, 3, 4, 5].map(function (n) { return [String(n), L.estrelas(n)]; }) : [['Sim', 'Sim'], ['Não', 'Não']];
       if (ini && !ops.some(function (o) { return o[0] === ini; })) ops.push([ini, ini]);
-      entrada = h('select', {}, [h('option', { value: '', texto: '— em branco —' })].concat(ops.map(function (o) { return h('option', { value: o[0], texto: o[1], selected: o[0] === ini }); })));
+      var semBranco = def.obrigatorio && ini !== '';
+      entrada = h('select', {}, (semBranco ? [] : [h('option', { value: '', texto: def.obrigatorio ? '— escolha —' : '— em branco —' })]).concat(ops.map(function (o) { return h('option', { value: o[0], texto: o[1], selected: o[0] === ini }); })));
       entrada.value = ini;
     } else if (def.tipo === 'texto' && def.longo) {
       entrada = h('textarea', { maxlength: '1500', value: ini });
@@ -630,11 +655,26 @@
     } else if (def.tipo === 'data') {
       entrada = h('input', { type: 'date', value: /^\d{4}-\d{2}-\d{2}$/.test(ini) ? ini : '' });
     } else {
-      entrada = h('input', { type: 'text', maxlength: def.tipo === 'texto' ? '1500' : '20', inputmode: def.tipo === 'numero' ? 'decimal' : null, value: ini, autocomplete: 'off' });
+      var num = def.tipo === 'numero' || def.tipo === 'valor';
+      entrada = h('input', { type: 'text', maxlength: def.tipo === 'texto' ? '1500' : '20', inputmode: num ? 'decimal' : null, value: ini, autocomplete: 'off', placeholder: def.tipo === 'valor' ? 'Ex.: 5.800.000' : null });
+    }
+    if (def.tipo === 'valor') {
+      var areaDe = typeof opts.area === 'function' ? opts.area : function () { return opts.area; };
+      dica = h('small', { class: 'dica-ha' });
+      refresh = function () {
+        var t = entrada.value.trim();
+        if (!t) { dica.textContent = ''; return; }
+        var n = L.parseNumeroBR(t), a = areaDe();
+        if (n === null || n < 0) dica.textContent = 'Número inválido.';
+        else if (L.ehNum(a) && Number(a) > 0) dica.textContent = L.fmtReais(n, n % 1 ? 2 : 0) + ' · ' + L.fmtReais(n / Number(a)) + '/ha (área do projeto: ' + L.fmtNum(a, 1) + ' ha)';
+        else dica.textContent = L.fmtReais(n, n % 1 ? 2 : 0) + ' · R$/ha indisponível: o negócio não tem área de projeto lida do PDF.';
+      };
+      entrada.addEventListener('input', refresh);
+      refresh();
     }
     entrada.addEventListener('input', marcar); entrada.addEventListener('change', marcar);
     get = function () { return tocado ? entrada.value : ini; };
-    return { el: rotulo([entrada]), get: get, entrada: entrada };
+    return { el: rotulo([entrada, dica]), get: get, entrada: entrada, refresh: refresh };
   }
 
   /** Mostra o motivo só quando a etapa pede (ganho, perda, descarte) e só com os motivos daquela etapa. */
@@ -748,7 +788,7 @@
       if (!S.negocios.length || S.negociosVelhos) carregarNegocios(!!S.negocios.length); else renderNegocios();
     }
     if (aba === 'bi') renderBi();
-    renderLote();
+    renderLote(); renderLoteNeg();
   }
 
   function atualizarAgora() {
@@ -788,8 +828,19 @@
       S.negocios = r.negocios || [];
       S.negInfo = { total: r.total || 0, truncado: !!r.truncado, etapas: r.etapas || [] };
       S.negociosVelhos = false;
+      var existentes = {};
+      S.negocios.forEach(function (x) { existentes[x.id] = true; });
+      Object.keys(S.selNeg).forEach(function (i) { if (!existentes[i]) delete S.selNeg[i]; });
       renderNegocios();
+      renderLoteNeg();
     });
+  }
+
+  function renderLoteNeg() {
+    var ids = Object.keys(S.selNeg), barra = $('barra-neg');
+    barra.hidden = !ids.length || !$('tela-config').hidden || S.aba !== 'negocios';
+    $('neg-lote-texto').textContent = ids.length === 1 ? '1 negócio selecionado' : ids.length + ' negócios selecionados';
+    $('neg-lote-trocar').disabled = S.offline || S.ocupado;
   }
 
   function renderNegociosFiltros() {
@@ -802,7 +853,7 @@
     sv.value = lista.indexOf(S.negFiltro.vendedor) >= 0 ? S.negFiltro.vendedor : '';
     S.negFiltro.vendedor = sv.value;
     limpar(se); se.appendChild(h('option', { value: '', texto: 'Etapa: todas' }));
-    S.negInfo.etapas.forEach(function (e) { se.appendChild(h('option', { value: e, texto: L.rotuloEtapa(S.defs.campos, e) })); });
+    L.ordenarEtapas(S.negInfo.etapas, S.defs.etapas).forEach(function (e) { se.appendChild(h('option', { value: e, texto: L.rotuloEtapa(S.defs.campos, e) })); });
     if (S.negocios.some(function (n) { return !n.etapa; })) se.appendChild(h('option', { value: '__sem__', texto: 'Sem etapa' }));
     se.value = Array.prototype.some.call(se.options, function (o) { return o.value === S.negFiltro.etapa; }) ? S.negFiltro.etapa : '';
     S.negFiltro.etapa = se.value;
@@ -812,6 +863,15 @@
     renderNegociosFiltros();
     var vis = L.filtrarNegocios(S.negocios, S.negFiltro), el = limpar($('neg-lista')), res = limpar($('neg-resumo'));
     res.appendChild(h('span', { texto: (vis.length === 1 ? '1 negócio' : vis.length + ' negócios') + (S.negInfo.truncado ? ' (os ' + S.negocios.length + ' mais recentes de ' + S.negInfo.total + ')' : '') }));
+    if (vis.length > 1 && !S.offline) {
+      var todos = vis.every(function (x) { return S.selNeg[x.id]; });
+      res.appendChild(document.createTextNode(' · '));
+      res.appendChild(h('button', {
+        type: 'button', class: 'b-sec', id: 'neg-sel-todos', style: 'min-height:32px;padding:0 10px;font-size:.8rem',
+        texto: todos ? 'Limpar seleção' : 'Selecionar todos',
+        onclick: function () { vis.forEach(function (x) { if (todos) delete S.selNeg[x.id]; else S.selNeg[x.id] = true; }); renderNegocios(); renderLoteNeg(); },
+      }));
+    }
     if (!vis.length) { el.appendChild(h('div', { class: 'vazio', texto: S.negocios.length ? 'Nenhum negócio com esses filtros.' : 'Nenhum negócio ainda.' })); return; }
     vis.slice(0, S.negLimite).forEach(function (n) { el.appendChild(cartaoNegocio(n)); });
     if (vis.length > S.negLimite) {
@@ -823,19 +883,28 @@
     var sub = [n.cliente ? n.fazenda : '', n.municipio].filter(Boolean).join(' · ');
     var meta = [h('span', { class: 'selo neutro', texto: L.rotuloEtapa(S.defs.campos, n.etapa) })];
     if (n.vendedor) meta.push(h('span', { texto: n.vendedor }));
+    if (n.no_celular === false) meta.push(h('span', { class: 'selo aviso', texto: 'fora do celular' }));
     if (n.probabilidade) meta.push(h('span', { 'aria-label': 'Probabilidade ' + n.probabilidade + ' de 5', texto: L.estrelas(n.probabilidade) }));
     if (n.ultima) meta.push(h('span', { texto: 'visita ' + L.quandoCurto(n.ultima) }));
     var valor = L.textoValorProjeto({ valor_total: n.valor_total, rs_ha: n.rs_ha, area_ha: n.area_ha });
     var prox = n.proxima_acao ? h('div', { class: 'v-prox' }, [h('b', { texto: 'Próxima ação: ' }), n.proxima_acao + (n.proxima_acao_data ? ' (' + L.dataBR(n.proxima_acao_data) + ')' : '')]) : null;
-    var c = h('article', { class: 'neg', role: 'button', tabindex: '0', 'aria-label': 'Abrir negócio ' + (n.cliente || n.fazenda || n.id) }, [
+    var corpo = h('div', { class: 'v-corpo', role: 'button', tabindex: '0', 'aria-label': 'Abrir negócio ' + (n.cliente || n.fazenda || n.id) }, [
       h('div', { class: 'v-nome', texto: n.cliente || n.fazenda || '(sem identificação)' }),
       sub ? h('div', { class: 'v-sub', texto: sub }) : null,
       h('div', { class: 'v-meta' }, meta),
       valor ? h('div', { class: 'v-valor', texto: valor }) : null, prox,
     ]);
     var abrir = function () { abrirNegocio(n.id); };
-    c.addEventListener('click', abrir);
-    c.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); abrir(); } });
+    corpo.addEventListener('click', abrir);
+    corpo.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); abrir(); } });
+    var cx = h('input', { type: 'checkbox', checked: !!S.selNeg[n.id], 'aria-label': 'Selecionar ' + (n.cliente || n.fazenda || n.id), disabled: S.offline });
+    var c = h('article', { class: 'neg' + (S.selNeg[n.id] ? ' marcada' : ''), 'data-id': n.id }, [h('div', { class: 'v-topo' }, [h('label', { class: 'v-sel' }, [cx]), corpo])]);
+    cx.addEventListener('change', function () {
+      if (cx.checked) S.selNeg[n.id] = true; else delete S.selNeg[n.id];
+      c.classList.toggle('marcada', cx.checked); renderLoteNeg();
+      var b = $('neg-sel-todos');
+      if (b) { var vv = L.filtrarNegocios(S.negocios, S.negFiltro); b.textContent = vv.every(function (x) { return S.selNeg[x.id]; }) ? 'Limpar seleção' : 'Selecionar todos'; }
+    });
     return c;
   }
 
@@ -881,26 +950,32 @@
     limpar(raiz);
     raiz.appendChild(h('div', { class: 'folha-topo' }, [h('h2', { texto: n.cliente || n.fazenda || '(sem identificação)' }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]));
     var corpo = h('div', { class: 'folha-corpo' }, []);
-    if (n.importado) corpo.appendChild(h('div', { class: 'aviso-bloco', texto: 'Negócio importado do 3C. A identificação dele não é corrigida por aqui; lance uma visita nova para atualizá-lo.' }));
+    var env = S.ajustesEnviados[n.id];
+    if (env && Date.now() - env < 20 * 60000) corpo.appendChild(h('div', { class: 'aviso-bloco', texto: 'Você enviou uma alteração às ' + horaDe(env) + '. Ela aparece aqui quando o Processador rodar (até 10 min).' }));
+    if (n.importado) corpo.appendChild(h('div', { class: 'aviso-bloco', texto: 'Negócio importado do 3C. Dá para editá-lo por "Editar negócio"; a próxima atualização pelo 3C não sobrescreve o que foi alterado depois da última importação.' }));
     else if (!n.consolidado) corpo.appendChild(h('div', { class: 'aviso-bloco', texto: 'Este negócio ainda não entrou nos relatórios: só tem visita pendente. Libere a visita para ele ser consolidado.' }));
     var tel = L.telefoneLink(n.telefone);
     corpo.appendChild(h('div', { class: 'bloco' }, [
       h('h3', { texto: 'Negócio' }), par('Cliente', n.cliente), par('Fazenda', n.fazenda), par('Município', n.municipio),
-      par('Telefone', tel ? h('a', { href: tel, texto: n.telefone }) : n.telefone), par('Dono (carteira)', n.dono || n.vendedor),
+      par('Telefone', tel ? h('a', { href: tel, texto: n.telefone }) : n.telefone),
+      par('Dono (carteira)', (n.dono || n.vendedor) ? (n.dono || n.vendedor) + (n.no_celular === true ? ' · no celular' : n.no_celular === false ? ' · fora do celular' : '') : ''),
       par('Etapa', c.etapa ? L.rotuloEtapa(S.defs.campos, c.etapa) : ''), par('Visitas', n.n_visitas ? String(n.n_visitas) : ''),
       par('Primeira / última', [L.quandoCurto(n.primeira), L.quandoCurto(n.ultima)].filter(Boolean).join(' → ')), par('Código', n.id),
       n.gps ? par('Local', link('Ver no mapa' + (n.gps.prec ? ' (±' + Math.round(n.gps.prec) + ' m)' : ''), L.mapaUrl(n.gps))) : null,
     ]));
     var bp = blocoProjeto(n.projeto);
     if (bp) corpo.appendChild(bp);
-    var linhas = S.defs.campos.map(function (d) { return par(d.rotulo, L.textoCampo(d, c[d.key])); }).filter(Boolean);
+    var areaN = n.projeto && L.ehNum(n.projeto.area_ha) ? Number(n.projeto.area_ha) : null;
+    var linhas = S.defs.campos.map(function (d) { return par(d.rotulo, L.textoCampoHa(d, c[d.key], areaN)); }).filter(Boolean);
     if (linhas.length) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: 'Situação atual do negócio' })].concat(linhas)));
 
     var itens = (r.visitas || []).map(function (v) {
       var botao = h('button', { type: 'button', class: 'item-visita' }, [
         h('div', { class: 't' }, [h('span', { class: 'selo ' + v.status, texto: v.status }), h('span', { texto: L.quandoCurto(v.quando) }), h('span', { texto: v.vendedor }),
           v.lancamento && v.lancamento !== 'Campo' ? h('span', { class: 'selo neutro', texto: v.lancamento }) : null]),
-        v.campos && v.campos.assunto ? h('div', { class: 'd', texto: v.campos.assunto }) : (v.pdf_nome ? h('div', { class: 'd', texto: 'PDF: ' + v.pdf_nome }) : null),
+        v.ajuste ? h('div', { class: 'd', texto: 'Alterou: ' + (Object.keys(v.campos || {}).map(function (k) { var d = S.defs.campos.filter(function (x) { return x.key === k; })[0]; return d ? d.rotulo : k; }).join(', ') || 'identificação') })
+          : v.atualizacao_3c ? h('div', { class: 'd', texto: 'Atualização vinda da planilha do 3C' })
+          : v.campos && v.campos.assunto ? h('div', { class: 'd', texto: v.campos.assunto }) : (v.pdf_nome ? h('div', { class: 'd', texto: 'PDF: ' + v.pdf_nome }) : null),
       ]);
       botao.addEventListener('click', function () { abrirDetalhe(v.id); });
       return botao;
@@ -916,45 +991,187 @@
       h('div', { class: 'linha-botoes', style: 'margin-top:4px' }, [
         h('button', { type: 'button', class: 'b-pri', texto: 'Lançar visita', disabled: off, onclick: function () { abrirLancar({ negocio: n.id, vendedor: n.dono || n.vendedor }); } }),
         h('button', { type: 'button', class: 'b-sec', texto: 'Anexar PDF do projeto', disabled: off, onclick: function () { abrirLancar({ negocio: n.id, vendedor: n.dono || n.vendedor, pdf: true }); } }),
-        h('button', { type: 'button', class: 'b-sec', texto: 'Corrigir identificação', disabled: off || n.importado, onclick: function () { abrirIdentNegocio(n); } }),
+      ]),
+      h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [
+        h('button', { type: 'button', class: 'b-sec', texto: 'Editar negócio', disabled: off || !n.consolidado, onclick: function () { abrirEditarNegocio(n); } }),
+        h('button', { type: 'button', class: 'b-sec', texto: 'Passar para outro vendedor', disabled: off || !n.consolidado, onclick: function () { abrirTrocarVendedor([n.id]); } }),
       ]),
     ]));
   }
 
-  function abrirIdentNegocio(n) {
-    var campos = {}, grupo = h('div', { class: 'form-grupo' }, []);
+  function horaDe(ms) { var d = new Date(ms); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+
+  /** Aviso com um botão "Entendi" (usado para o resultado de ações com ressalvas). */
+  function informar(titulo, linhas, substitui) {
+    var corpo = h('div', { class: 'folha-corpo' }, [
+      h('div', { class: 'bloco' }, [h('h3', { texto: titulo })].concat(linhas.map(function (l) { return h('p', { texto: l, style: 'margin:6px 0 0;color:var(--txt);font-size:.95rem' }); }))),
+      h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [h('button', { type: 'button', class: 'b-pri', texto: 'Entendi', onclick: function () { fecharTopo(); } })]),
+    ]);
+    abrirCamada(corpo, { alta: true, substitui: !!substitui });
+  }
+
+  /* ---------------- editar o negócio inteiro ---------------- */
+
+  var GRUPOS_NEGOCIO = [
+    ['Funil', ['etapa', 'motivo', 'probabilidade', 'previsao_compra', 'valor_apresentado', 'valor_fechado', 'captacao', 'origem']],
+    ['Próximos passos', ['proxima_acao', 'proxima_acao_data', 'previsao_contato', 'data_visita_prevista', 'responsavel']],
+    ['Concorrência e pagamento', ['concorrente', 'concorrente_nome', 'concorrente_valor', 'pagamento_tipo', 'pagamento_detalhe']],
+    ['Projeto', ['tipo_sistema', 'segmentacao', 'data_entrega_prevista', 'requisitos', 'energia_eletrica', 'implantacao', 'participantes']],
+  ];
+
+  /** Edição total do negócio: vale como um lançamento do escritório (liberado na hora); só o que mudou é enviado. */
+  function abrirEditarNegocio(n) {
+    if (S.offline) { toast('Sem conexão: não dá para editar agora.', true); return; }
+    var registroId = novoRegistroId();
+    var area = n.projeto && L.ehNum(n.projeto.area_ha) ? Number(n.projeto.area_ha) : null;
+    var fi = {}, fc = {};
+    var grupoIdent = h('div', { class: 'form-grupo' }, [h('h3', { style: 'margin:12px 0 0;font-size:.78rem;text-transform:uppercase;letter-spacing:.6px;color:var(--txt2)', texto: 'Identificação' })]);
     S.defs.ident.forEach(function (d) {
       var f = campoForm({ key: d.key, tipo: 'texto', rotulo: d.rotulo }, String(n[d.key] || ''));
-      campos[d.key] = f; grupo.appendChild(f.el);
+      fi[d.key] = f; grupoIdent.appendChild(f.el);
     });
+    // Situação em Projetos e "o que foi tratado na visita" não são editáveis aqui; os campos antigos (estimativas) só aparecem se já têm valor.
+    var defs = L.camposVisiveis(S.defs.campos, n).filter(function (d) { return !d.leitura && d.key !== 'assunto'; }).map(function (d) { return d.key === 'etapa' ? Object.assign({}, d, { obrigatorio: true }) : d; });
+    defs.forEach(function (d) { fc[d.key] = campoForm(d, L.valorInicial(d, n), { area: area }); });
+    ligarMotivo(fc.etapa, fc.motivo);
+    var iniEtapa = (n.campos || {}).etapa || '';
+    var notaProjetos = h('p', { class: 'nota', hidden: true, texto: 'Passar o negócio para "Projetos" cria um pedido ao setor de Projetos (situação "Aguardando Projetos").' });
+    if (fc.etapa && fc.etapa.entrada) {
+      var mostraNota = function () { notaProjetos.hidden = !(fc.etapa.entrada.value === 'Projetos' && iniEtapa !== 'Projetos'); };
+      fc.etapa.entrada.addEventListener('change', mostraNota);
+    }
+    var usados = {};
+    var grupos = [grupoIdent];
+    GRUPOS_NEGOCIO.forEach(function (g) {
+      var caixa = h('div', { class: 'form-grupo' }, [h('h3', { style: 'margin:12px 0 0;font-size:.78rem;text-transform:uppercase;letter-spacing:.6px;color:var(--txt2)', texto: g[0] })]);
+      g[1].forEach(function (k) {
+        if (!fc[k]) return;
+        caixa.appendChild(fc[k].el); usados[k] = true;
+        if (k === 'etapa') {
+          caixa.appendChild(notaProjetos);
+          var sub = (n.campos || {}).substatus;
+          if (sub) caixa.appendChild(h('p', { class: 'nota', texto: 'Situação em Projetos: ' + sub + ' (definida pelo funil, não se edita aqui).' }));
+        }
+      });
+      grupos.push(caixa);
+    });
+    var outros = h('div', { class: 'form-grupo' }, [h('h3', { style: 'margin:12px 0 0;font-size:.78rem;text-transform:uppercase;letter-spacing:.6px;color:var(--txt2)', texto: 'Outros' })]);
+    var temOutros = false;
+    defs.forEach(function (d) { if (!usados[d.key]) { outros.appendChild(fc[d.key].el); temOutros = true; } });
+    if (temOutros) grupos.push(outros);
+
     var erro = h('div', { class: 'erro-form', hidden: true });
-    var salvar = h('button', { type: 'button', class: 'b-pri', texto: 'Salvar' });
+    var salvar = h('button', { type: 'button', class: 'b-pri', texto: 'Salvar alterações' });
     salvar.addEventListener('click', function () {
-      var ident = {};
-      Object.keys(campos).forEach(function (k) { var v = campos[k].get(); if (!L.igualValor(n[k], v)) ident[k] = String(v).trim(); });
-      if (!Object.keys(ident).length) { toast('Nada foi alterado.'); fecharTopo(); return; }
-      salvar.disabled = true; salvar.textContent = 'Salvando…';
-      api('editar_negocio', { negocio: n.id, ident: ident }).then(function (r) {
-        salvar.disabled = false; salvar.textContent = 'Salvar';
-        if (!r.ok) { erro.textContent = r.msg || 'Não consegui salvar.'; erro.hidden = false; return; }
+      var formI = {}, formC = {};
+      Object.keys(fi).forEach(function (k) { formI[k] = fi[k].get(); });
+      Object.keys(fc).forEach(function (k) { formC[k] = fc[k].get(); });
+      var alt = L.alteracoesNegocio(defs, S.defs.ident, Object.assign({}, n, { campos: n.campos || {} }), Object.assign({}, formI, formC));
+      var falha = L.erroEdicaoNegocio(alt, n, defs, S.defs.motivos_por_etapa);
+      if (falha) { erro.textContent = falha; erro.hidden = false; erro.scrollIntoView({ block: 'nearest' }); return; }
+      if (!Object.keys(alt.ident).length && !Object.keys(alt.campos).length) { toast('Nada foi alterado.'); fecharTopo(); return; }
+      erro.hidden = true;
+      salvar.disabled = true; salvar.textContent = 'Enviando…';
+      api('ajustar_negocio', { negocio: n.id, ident: alt.ident, campos: alt.campos, registro_id: registroId }, 90000).then(function (r) {
+        salvar.disabled = false; salvar.textContent = 'Salvar alterações';
+        if (!r.ok) {
+          if (r.erro === 'codigo') { fecharTopo(); mostrarConfig(r.msg); return; }
+          erro.textContent = (r.msg || 'Não consegui salvar.') + (r.erro === 'rede' ? ' Pode tentar de novo: a mesma alteração não duplica.' : ''); erro.hidden = false; erro.scrollIntoView({ block: 'nearest' }); return;
+        }
+        if (!r.alterados && !r.repetido) { toast(r.msg || 'Nada mudou: os valores já eram esses.'); fecharTopo(); return; }
+        S.ajustesEnviados[n.id] = Date.now();
         fecharTopo();
-        toast('Identificação corrigida em ' + r.visitas_afetadas + (r.visitas_afetadas === 1 ? ' visita.' : ' visitas.') + ' O vendedor é avisado no celular.');
-        carregar(true); alterou();
+        toast('Alteração enviada.' + (r.pedido_projetos ? ' A etapa Projetos criou o pedido ao setor de Projetos.' : '') + ' O vendedor é avisado; ela aparece aqui e no BI em até 10 min.');
+        alterou();
       });
     });
-    ['input', 'change'].forEach(function (ev) { grupo.addEventListener(ev, function () { erro.hidden = true; }, true); });
+    var corpo = h('div', { class: 'folha-corpo' }, [
+      h('p', { class: 'nota', texto: 'Só o que você mudar é enviado, como um lançamento do escritório (entra liberado). O vendedor dono é avisado. Para apagar um valor, deixe o campo em branco; a identificação e a etapa não podem ficar em branco.' }),
+    ].concat(grupos, [erro]));
+    ['input', 'change'].forEach(function (ev) { corpo.addEventListener(ev, function () { erro.hidden = true; }, true); });
     abrirCamada(h('div', {}, [
-      h('div', { class: 'folha-topo' }, [h('h2', { texto: 'Corrigir identificação' }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]),
-      h('div', { class: 'folha-corpo' }, [h('p', { class: 'nota', texto: 'A correção vale para todas as visitas deste negócio (menos as importadas do 3C).' }), grupo, erro]),
+      h('div', { class: 'folha-topo' }, [h('h2', { texto: 'Editar · ' + (n.cliente || n.fazenda || '(sem identificação)') }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]),
+      corpo,
       h('div', { class: 'rodape-folha' }, [h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Cancelar', onclick: fecharTopo }), salvar])]),
+    ]), { cheia: true, alta: true });
+  }
+
+  /* ---------------- passar o negócio para outro vendedor (um ou vários) ---------------- */
+
+  function negocioPorId(id) {
+    var x = S.negocios.filter(function (q) { return q.id === id; })[0];
+    if (x) return x;
+    return S.ficha && S.ficha.negocio && S.ficha.negocio.id === id ? S.ficha.negocio : null;
+  }
+
+  function abrirTrocarVendedor(ids) {
+    if (S.offline) { toast('Sem conexão: não dá para trocar agora.', true); return; }
+    if (!ids.length) return;
+    var unico = ids.length === 1, info = unico ? negocioPorId(ids[0]) : null;
+    var donoAtual = unico && info ? (info.dono || info.vendedor || '') : '';
+    var destinos = L.destinosTroca(S.dados && S.dados.equipe, donoAtual);
+    var contagem = {};
+    ids.forEach(function (i) { var x = negocioPorId(i); var d = x ? (x.dono || x.vendedor || '(sem dono)') : '(não carregado)'; contagem[d] = (contagem[d] || 0) + 1; });
+    var resumo = unico
+      ? [info ? (info.cliente || info.fazenda || info.id) : ids[0], 'Hoje com: ' + (donoAtual || '—')]
+      : [ids.length + ' negócios selecionados', 'Hoje com: ' + Object.keys(contagem).sort().map(function (d) { return d + ' (' + contagem[d] + ')'; }).join(', ')];
+    var sel = h('select', { id: 'tv-vendedor' }, [h('option', { value: '', texto: '— escolha o novo vendedor —' })].concat(destinos.map(function (e) { return h('option', { value: e.nome, texto: e.nome + (e.acesso ? '' : ' (sem código de acesso ainda)') }); })));
+    var cel = h('input', { type: 'checkbox', id: 'tv-celular', checked: true });
+    var erro = h('div', { class: 'erro-form', hidden: true });
+    var ok = h('button', { type: 'button', class: 'b-pri', texto: 'Passar o negócio', disabled: true });
+    if (!unico) ok.textContent = 'Passar os ' + ids.length + ' negócios';
+    sel.addEventListener('change', function () { ok.disabled = !sel.value; erro.hidden = true; });
+    ok.addEventListener('click', function () {
+      var para = sel.value;
+      if (!para) return;
+      ok.disabled = true; ok.textContent = 'Passando…'; erro.hidden = true;
+      var total = null, falha = null;
+      var cadeia = Promise.resolve();
+      L.dividir(ids, MAX_LOTE).forEach(function (lote) {
+        cadeia = cadeia.then(function () {
+          if (falha) return;
+          var pedido = { negocios: lote, para: para };
+          if (!cel.checked) pedido.celular = false;
+          return api('trocar_vendedor', pedido, 90000).then(function (r) { if (!r.ok) falha = r; else total = L.somarTroca(total, r); });
+        });
+      });
+      cadeia.then(function () {
+        ok.disabled = false; ok.textContent = unico ? 'Passar o negócio' : 'Passar os ' + ids.length + ' negócios';
+        if (falha && falha.erro === 'codigo') { fecharTopo(); mostrarConfig(falha.msg); return; }
+        if (falha && !total) { erro.textContent = (falha.msg || 'Não consegui trocar.') + (falha.erro === 'rede' ? ' Pode tentar de novo.' : ''); erro.hidden = false; return; }
+        var feitos = total ? total.trocados : [];
+        feitos.forEach(function (i) { delete S.selNeg[i]; });
+        S.negociosVelhos = true;
+        var res = L.resumoTroca(total || { trocados: [] }, para);
+        if (falha) { res.tom = 'aviso'; res.linhas.push('O restante não foi enviado: ' + (falha.msg || 'falha ao falar com o servidor') + '. Tente de novo.'); }
+        if (res.tom === 'ok' && !falha) { fecharTopo(); toast(res.titulo + ' O celular dele recebe em até 15 min.'); }
+        else informar(res.titulo, res.linhas, true);
+        if (S.fichaId) recarregarFicha();
+        renderNegocios(); renderLoteNeg();
+        carregarNegocios(true);
+      });
+    });
+    var corpo = h('div', { class: 'folha-corpo' }, [
+      h('div', { class: 'bloco largo' }, [h('h3', { texto: resumo[0] }), h('div', { class: 'nota', texto: resumo[1] })]),
+      h('div', { class: 'bloco largo' }, [
+        h('label', { class: 'campo' }, [h('span', {}, ['Novo vendedor ', h('span', { class: 'obrig', texto: '*' })]), sel]),
+        h('label', { class: 'multi', style: 'display:flex;gap:8px;align-items:center;margin-top:12px' }, [cel, 'Enviar ao celular do novo vendedor']),
+        h('p', { class: 'nota', texto: 'O negócio sai do celular do dono atual e entra no do novo em até 10 min (o celular busca a cada 5 min). Os dois são avisados no app. As visitas antigas continuam no nome de quem as fez.' }),
+      ]),
+      erro,
+    ]);
+    abrirCamada(h('div', {}, [
+      h('div', { class: 'folha-topo' }, [h('h2', { texto: 'Passar para outro vendedor' }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]),
+      corpo,
+      h('div', { class: 'rodape-folha' }, [h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Cancelar', onclick: fecharTopo }), ok])]),
     ]), { cheia: true, alta: true });
   }
 
   /* ---------------- lançar visita (e/ou anexar o PDF do projeto) ---------------- */
 
   var GRUPOS_LANCAR = [
-    ['A visita', ['assunto', 'etapa', 'motivo', 'probabilidade', 'previsao_compra', 'proxima_acao', 'proxima_acao_data']],
-    ['Concorrência e pagamento', ['concorrente', 'concorrente_nome', 'pagamento_tipo', 'pagamento_detalhe']],
+    ['A visita', ['assunto', 'etapa', 'motivo', 'probabilidade', 'previsao_compra', 'valor_apresentado', 'valor_fechado', 'proxima_acao', 'proxima_acao_data']],
+    ['Concorrência e pagamento', ['concorrente', 'concorrente_nome', 'concorrente_valor', 'pagamento_tipo', 'pagamento_detalhe']],
   ];
 
   function lerBase64(arquivo) {
@@ -1028,6 +1245,7 @@
           inTel.value = n ? n.telefone || '' : '';
           if (n && !selVend.value && vendedores.indexOf(n.vendedor) >= 0) selVend.value = n.vendedor;
           atualizarIdent();
+          Object.keys(fs).forEach(function (k) { if (fs[k].refresh) fs[k].refresh(); });
         }
       };
       selNeg.addEventListener('change', mudou);
@@ -1040,11 +1258,17 @@
     atualizarIdent();
 
     // --- campos da visita (só o que for tocado vai; o resto o negócio mantém) ---
-    var defs = S.defs.campos.filter(function (d) { return !d.legado; });
+    var defs = S.defs.campos.filter(function (d) { return !d.legado && !d.leitura; });
     var fs = {};
+    var areaAtual = function () {
+      var x = negocioPorId(st.negocio) || info;
+      if (!x) return null;
+      var a = x.area_ha !== undefined ? x.area_ha : (x.projeto ? x.projeto.area_ha : null);
+      return L.ehNum(a) ? Number(a) : null;
+    };
     defs.forEach(function (d) {
       var dd = d.key === 'assunto' ? Object.assign({}, d, { rotulo: d.rotulo + ' *' }) : d;
-      fs[d.key] = campoForm(dd, d.tipo === 'multi' ? [] : '');
+      fs[d.key] = campoForm(dd, d.tipo === 'multi' ? [] : '', { area: areaAtual });
     });
     ligarMotivo(fs.etapa, fs.motivo);
     var usados = {};
@@ -1083,7 +1307,7 @@
       var form = { vendedor: selVend.value, negocio: st.negocio, data: inData.value, hora: inHora.value,
         ident: { cliente: inCli.value, fazenda: inFaz.value, municipio: inMun.value, telefone: inTel.value }, campos: {}, pdf: st.pdf };
       Object.keys(fs).forEach(function (k) { form.campos[k] = fs[k].get(); });
-      var falha = L.erroLancamento(form, S.defs.motivos_por_etapa, L.hojeISO());
+      var falha = L.erroLancamento(form, S.defs.motivos_por_etapa, L.hojeISO(), S.defs.campos);
       if (falha) { erro.textContent = falha; erro.hidden = false; erro.scrollIntoView({ block: 'nearest' }); return; }
       erro.hidden = true;
       salvar.disabled = true; salvar.textContent = st.pdf ? 'Enviando o PDF…' : 'Lançando…';
@@ -1150,6 +1374,8 @@
       confirmar('Excluir visitas', 'Excluir ' + (ids.length === 1 ? '1 visita' : ids.length + ' visitas') + '? Saem da lista e dos relatórios, ficam na lixeira e podem ser restauradas.', 'Excluir', true).then(function (ok) { if (ok) excluirVisitas(ids); });
     });
     $('lote-limpar').addEventListener('click', function () { S.sel = {}; renderLista(); renderLote(); });
+    $('neg-lote-trocar').addEventListener('click', function () { var ids = Object.keys(S.selNeg); if (ids.length) abrirTrocarVendedor(ids); });
+    $('neg-lote-limpar').addEventListener('click', function () { S.selNeg = {}; renderNegocios(); renderLoteNeg(); });
     window.addEventListener('online', function () { if (S.cfg) { faixa(''); S.offline = false; carregar(true); if (S.aba === 'negocios') carregarNegocios(true); } });
     window.addEventListener('offline', function () { if (S.cfg) { S.offline = true; faixa('Sem conexão. Alterações ficam indisponíveis até voltar a internet.', false); renderTudo(); } });
     document.addEventListener('visibilitychange', function () { if (!document.hidden && S.cfg && Date.now() - S.ultimaCarga > 20000 && $('tela-config').hidden) carregar(true); });
