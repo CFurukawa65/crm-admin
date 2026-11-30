@@ -8,6 +8,7 @@
 html, body { margin: 0; padding: 0; }
 body { font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--txt); background: var(--fundo); min-height: 100vh; }
 button, input, select, textarea { font: inherit; color: inherit; }
+input[type=checkbox], input[type=radio] { accent-color: var(--verde); }
 [hidden] { display: none !important; }
 
 .topo { position: sticky; top: 0; z-index: 20; background: var(--verde); color: #fff; padding: calc(var(--safe-t) + 6px) 12px 6px; }
@@ -59,7 +60,7 @@ button:disabled { opacity: .5; cursor: default; }
 .visita.st-Pendente { border-left-color: var(--pend); }
 .visita.st-Liberada { border-left-color: var(--ok); }
 .visita.st-Rejeitada { border-left-color: var(--no); }
-.visita.marcada { outline: 2px solid var(--verde); }
+.visita.marcada, .neg.marcada { outline: 2px solid var(--verde); }
 .v-topo { display: flex; align-items: flex-start; gap: 8px; }
 .v-sel { flex: 0 0 auto; width: 44px; height: 44px; margin: -8px 0 -8px -10px; display: inline-flex; align-items: center; justify-content: center; }
 .v-sel input { width: 22px; height: 22px; margin: 0; }
@@ -171,3 +172,8 @@ button:disabled { opacity: .5; cursor: default; }
   .lote-botoes button { min-width: 100px; }
   .toast { max-width: 560px; }
 }
+
+/* 1.2.0: R$/ha ao lado dos valores digitados e cartão de negócio com seleção */
+.dica-ha { display: block; margin-top: 4px; font-weight: 400; color: var(--txt2); font-size: .8rem; overflow-wrap: anywhere; }
+.neg .v-topo { align-items: flex-start; }
+#barra-neg .lote-botoes .b-pri { flex: 1 1 auto; }
