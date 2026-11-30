@@ -63,9 +63,34 @@
       case 'mes': return mesBR(v);
       case 'data': return dataBR(v);
       case 'numero': return fmtNum(v, Number(v) % 1 ? 1 : 0);
+      case 'valor': return ehNum(v) ? fmtReais(v, Number(v) % 1 ? 2 : 0) : String(v);
+      case 'sim_nao': return simNao(v) || String(v);
       default: return String(v);
     }
   }
+
+  /** 'sim' / 'Sim' / 'nao' / 'Não' → 'Sim' | 'Não' ('' quando não dá para saber). */
+  function simNao(v) { var t = String(v == null ? '' : v).trim(); return /^s/i.test(t) ? 'Sim' : /^n/i.test(t) ? 'Não' : ''; }
+
+  /** Número no padrão brasileiro: "1.234.567,89", "R$ 85.000", 85000. null quando não dá para entender. (Igual ao do servidor.) */
+  function parseNumeroBR(v) {
+    if (typeof v === 'number') return isFinite(v) ? v : null;
+    var s = String(v == null ? '' : v).replace(/^R\$\s*/i, '').replace(/\s+/g, '');
+    if (s === '' || /[^0-9.,\-]/.test(s)) return null;
+    if (s.indexOf(',') >= 0) s = s.replace(/\./g, '').replace(',', '.');
+    else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+    var n = Number(s);
+    return isFinite(n) ? n : null;
+  }
+
+  /** "R$ 5.800.000 · R$ 19.333/ha": o custo por hectare acompanha todo valor de projeto/negócio quando a área do projeto é conhecida. */
+  function textoValorHa(v, area) {
+    if (!ehNum(v) || v === '') return '';
+    var base = fmtReais(v, Number(v) % 1 ? 2 : 0);
+    return ehNum(area) && Number(area) > 0 ? base + ' · ' + fmtReais(Number(v) / Number(area)) + '/ha' : base;
+  }
+  /** Como textoCampo, mas com o R$/ha nos campos de valor. */
+  function textoCampoHa(def, v, area) { return def.tipo === 'valor' ? textoValorHa(v, area) : textoCampo(def, v); }
 
   function semAcento(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
 
@@ -126,13 +151,23 @@
   function valorInicial(def, v) {
     var x = v.campos ? v.campos[def.key] : undefined;
     if (def.tipo === 'multi') return x ? String(x).split(/\s*;\s*/).filter(Boolean) : [];
-    if (x === undefined || x === null) return '';
+    if (x === undefined || x === null || x === '') return '';
+    if (def.tipo === 'valor') return ehNum(x) ? fmtNum(x, Number(x) % 1 ? 2 : 0) : String(x);
+    if (def.tipo === 'sim_nao') return simNao(x);
     return String(x);
   }
 
   function igualValor(a, b) {
     if (Array.isArray(a) || Array.isArray(b)) return [].concat(a || []).join('; ') === [].concat(b || []).join('; ');
     return String(a == null ? '' : a).trim() === String(b == null ? '' : b).trim();
+  }
+  /** Igualdade que entende o tipo: valores em R$ comparam como número ("5.800.000" = "5800000,00"). */
+  function igualPorTipo(def, a, b) {
+    if (def && (def.tipo === 'valor' || def.tipo === 'numero')) {
+      var x = parseNumeroBR(a), y = parseNumeroBR(b);
+      if (x !== null && y !== null) return x === y;
+    }
+    return igualValor(a, b);
   }
 
   /** Só o que mudou: { campo: novoValor }. Identificação sai de visita[key]; os demais, de visita.campos[key]. */
@@ -144,9 +179,58 @@
     });
     defs.forEach(function (d) {
       if (form[d.key] === undefined) return;
-      if (!igualValor(valorInicial(d, visita), form[d.key])) out[d.key] = form[d.key];
+      if (!igualPorTipo(d, valorInicial(d, visita), form[d.key])) out[d.key] = form[d.key];
     });
     return out;
+  }
+
+  /**
+   * Editar o negócio inteiro: só o que mudou. Devolve { ident:{}, campos:{}, brancos:[rótulos] }.
+   * Campo que tinha valor e ficou vazio vai como null ("apagar"). Identificação não pode ficar em branco (vai em "brancos").
+   */
+  function alteracoesNegocio(defs, ident, n, form) {
+    var out = { ident: {}, campos: {}, brancos: [] };
+    ident.forEach(function (d) {
+      if (form[d.key] === undefined) return;
+      var novo = String(form[d.key]).replace(/\s+/g, ' ').trim(), antes = String(n[d.key] == null ? '' : n[d.key]).trim();
+      if (novo === antes) return;
+      if (novo === '') { out.brancos.push(d.rotulo); return; }
+      out.ident[d.key] = novo;
+    });
+    defs.forEach(function (d) {
+      if (d.leitura || form[d.key] === undefined) return;
+      var antes = valorInicial(d, n), novo = form[d.key];
+      if (igualPorTipo(d, antes, novo)) return;
+      var vazio = Array.isArray(novo) ? novo.length === 0 : String(novo).trim() === '';
+      out.campos[d.key] = vazio ? null : (Array.isArray(novo) ? novo : String(novo).trim());
+    });
+    return out;
+  }
+
+  /** Confere a edição do negócio antes de enviar (o servidor confere de novo). Devolve a mensagem do primeiro problema ou ''. */
+  function erroEdicaoNegocio(alt, n, defs, motivosPorEtapa) {
+    if (alt.brancos.length) return 'Não dá para deixar em branco: ' + alt.brancos.join(', ') + '. Troque por outro valor.';
+    var porKey = {};
+    defs.forEach(function (d) { porKey[d.key] = d; });
+    var chaves = Object.keys(alt.campos);
+    for (var i = 0; i < chaves.length; i++) {
+      var k = chaves[i], d = porKey[k], v = alt.campos[k];
+      if (!d) return 'Campo não editável: ' + k + '.';
+      if (v === null) { if (k === 'etapa') return 'Etapa do funil: não pode ficar em branco.'; continue; }
+      if (d.tipo === 'valor' || d.tipo === 'numero') {
+        var num = parseNumeroBR(v);
+        if (num === null || num < 0) return d.rotulo + ': número inválido.';
+      }
+    }
+    if ('etapa' in alt.campos || 'motivo' in alt.campos) {
+      var c = n.campos || {};
+      var etapa = 'etapa' in alt.campos ? alt.campos.etapa : c.etapa;
+      var motivo = 'motivo' in alt.campos ? alt.campos.motivo : c.motivo;
+      if (etapa === 'Perdidos' && !motivo) return 'Perdidos: escolha o motivo da perda.';
+      var ok = motivosDaEtapa(motivosPorEtapa, etapa);
+      if (ok && motivo && ok.indexOf(motivo) < 0) return 'O motivo escolhido não combina com a etapa.';
+    }
+    return '';
   }
 
   /* ---------- configuração (endereço do servidor + código) ---------- */
@@ -191,6 +275,14 @@
   /* ---------- identidade do servidor, operador e perfil ---------- */
 
   var APP_SERVIDOR = 'crm-administrador';
+  var SERVIDOR_MINIMO = '1.2.0';
+
+  /** '1.10.0' < '1.2.0'? Compara número a número. */
+  function versaoMenor(v, min) {
+    var a = String(v || '').split('.').map(Number), b = String(min || '').split('.').map(Number);
+    for (var i = 0; i < 3; i++) { var x = a[i] || 0, y = b[i] || 0; if (x !== y) return x < y; }
+    return false;
+  }
   var PERFIS = { administrador: 'Administrador', escritorio: 'Escritório' };
 
   /** Nome de quem opera (vai para o registro de alterações): 2 a 40 caracteres, sem controles. */
@@ -205,8 +297,8 @@
    */
   function verificarServidor(r) {
     if (!r || r.ok !== true) return { ok: false, msg: (r && r.msg) || 'Não consegui entrar.' };
-    if (r.app === APP_SERVIDOR) return { ok: true };
-    if (r.admin) return { ok: false, msg: 'O servidor está na versão ' + r.admin + ' e este app precisa da 1.1.0 ou mais nova. Atualize o código do Apps Script e crie uma nova versão da implantação.' };
+    if (r.app === APP_SERVIDOR && !versaoMenor(r.admin, SERVIDOR_MINIMO)) return { ok: true };
+    if (r.admin) return { ok: false, msg: 'O servidor está na versão ' + r.admin + ' e este app precisa da ' + SERVIDOR_MINIMO + ' ou mais nova. Atualize o código do Apps Script e crie uma nova versão da implantação.' };
     return { ok: false, msg: 'Esse endereço respondeu, mas não é o do servidor do Administrador/Escritório. Confira se o endereço do BI não foi colado no campo do servidor.' };
   }
 
@@ -246,6 +338,45 @@
     return Array.isArray(l) ? l : null;
   }
 
+  /** Etapas na ordem oficial do funil (as que o servidor mandou em defs.etapas); as desconhecidas vão para o fim. */
+  function ordenarEtapas(etapas, oficiais) {
+    var pos = {};
+    (oficiais || []).forEach(function (e, i) { pos[e] = i; });
+    return (etapas || []).slice().sort(function (a, b) {
+      var x = pos[a] === undefined ? 999 : pos[a], y = pos[b] === undefined ? 999 : pos[b];
+      return x !== y ? x - y : String(a).localeCompare(String(b));
+    });
+  }
+
+  /** Vendedores que podem receber negócios: só os ativos, em ordem alfabética (sem o dono atual quando 'excluir' vier). */
+  function destinosTroca(equipe, excluir) {
+    return (equipe || []).filter(function (e) { return e.ativo && e.nome !== excluir; })
+      .sort(function (a, b) { return String(a.nome).localeCompare(String(b.nome)); });
+  }
+
+  /** Junta as respostas de vários blocos de "trocar_vendedor" (a lista é enviada de 50 em 50). */
+  function somarTroca(a, b) {
+    if (!a) return b;
+    function un(x, y) { var m = {}; return (x || []).concat(y || []).filter(function (i) { if (m[i]) return false; m[i] = true; return true; }); }
+    return { ok: true, para: b.para || a.para, trocados: un(a.trocados, b.trocados), ja_eram: un(a.ja_eram, b.ja_eram), nao_encontrados: un(a.nao_encontrados, b.nao_encontrados),
+      nao_confirmados: un(a.nao_confirmados, b.nao_confirmados), sem_acesso: !!(a.sem_acesso || b.sem_acesso), aviso: a.aviso || b.aviso || '' };
+  }
+
+  /** O que dizer ao administrador depois de trocar o vendedor: { tom: 'ok'|'aviso', titulo, linhas[] }. */
+  function resumoTroca(r, para) {
+    var n = (r.trocados || []).length, linhas = [], tom = 'ok';
+    var neg = function (k) { return k === 1 ? '1 negócio' : k + ' negócios'; };
+    var nome = r.para || para;
+    var titulo = n ? neg(n) + (n === 1 ? ' passou' : ' passaram') + ' para ' + nome + '.' : 'Nada foi trocado.';
+    if (n) linhas.push('Na próxima rodada do Processador (até 10 min) ' + (n === 1 ? 'o negócio sai' : 'os negócios saem') + ' do celular do antigo dono e entra' + (n === 1 ? '' : 'm') + ' no de ' + nome + ' (o celular busca a cada 5 min). Os dois recebem um aviso.');
+    if ((r.ja_eram || []).length) linhas.push(neg(r.ja_eram.length) + (r.ja_eram.length === 1 ? ' já era' : ' já eram') + ' de ' + nome + '.');
+    if ((r.nao_encontrados || []).length) { tom = 'aviso'; linhas.push(neg(r.nao_encontrados.length) + (r.nao_encontrados.length === 1 ? ' não está' : ' não estão') + ' na aba Carteira (ainda sem visita liberada?) e ficou de fora.'); }
+    if ((r.nao_confirmados || []).length) { tom = 'aviso'; linhas.push(neg(r.nao_confirmados.length) + ' não deu para confirmar, porque o Processador estava gravando a Carteira ao mesmo tempo. Tente de novo.'); }
+    if (r.sem_acesso) { tom = 'aviso'; linhas.push(nome + ' ainda não tem código de acesso (aba Vendedores): só verá os negócios depois de receber um.'); }
+    if (!n && tom === 'ok' && !(r.ja_eram || []).length) tom = 'aviso';
+    return { tom: tom, titulo: titulo, linhas: linhas };
+  }
+
   /** Campos que o formulário mostra: os atuais e, dos antigos (legado), só os que ainda têm valor. */
   function camposVisiveis(defs, visita) {
     return defs.filter(function (d) { return !d.legado || valorInicial(d, visita) !== ''; });
@@ -274,7 +405,7 @@
    * form: { vendedor, negocio ('NOVO' | id), data, hora, ident{cliente,fazenda,municipio,telefone}, campos{} (só os tocados), pdf{nome,b64}|null }
    * Devolve a mensagem do primeiro problema ou ''.
    */
-  function erroLancamento(form, motivosPorEtapa, hoje) {
+  function erroLancamento(form, motivosPorEtapa, hoje, defsCampos) {
     if (!form.vendedor) return 'Escolha em nome de qual vendedor a visita será lançada.';
     if (!form.negocio) return 'Escolha o negócio ou "Novo negócio".';
     if (!dataValida(form.data, hoje)) return 'Informe a data da visita (não pode ser futura).';
@@ -282,9 +413,17 @@
     if (form.negocio === 'NOVO' && !String((form.ident || {}).cliente || '').trim()) return 'Informe o nome do cliente.';
     var c = form.campos || {};
     if (!form.pdf && !String(c.assunto || '').trim()) return 'Escreva o que foi tratado na visita ou anexe o PDF do projeto.';
-    if (c.etapa === 'Prospecção descartada' && !c.motivo) return 'Prospecção descartada: escolha o motivo do descarte.';
+    if (c.etapa === 'Perdidos' && !c.motivo) return 'Perdidos: escolha o motivo da perda.';
     var ok = motivosDaEtapa(motivosPorEtapa, c.etapa);
     if (ok && c.motivo && ok.indexOf(c.motivo) < 0) return 'O motivo escolhido não combina com a etapa.';
+    var ks = Object.keys(c);
+    for (var i = 0; i < ks.length; i++) {
+      var d = (defsCampos || []).filter(function (x) { return x.key === ks[i]; })[0];
+      if (d && (d.tipo === 'valor' || d.tipo === 'numero') && String(c[ks[i]] == null ? '' : c[ks[i]]).trim() !== '') {
+        var num = parseNumeroBR(c[ks[i]]);
+        if (num === null || num < 0) return d.rotulo + ': número inválido.';
+      }
+    }
     return '';
   }
 
@@ -305,7 +444,7 @@
 
   /** "alteração" que o app mostra na ficha (ação do registro). */
   function rotuloAlteracao(a) {
-    return { 'editou visita': 'editou uma visita', 'lançou visita': 'lançou uma visita', 'anexou PDF': 'anexou o PDF do projeto', 'rejeitou visita': 'rejeitou uma visita', 'excluiu visita': 'excluiu uma visita', 'corrigiu identificação': 'corrigiu a identificação' }[a] || String(a || '');
+    return { 'editou visita': 'editou uma visita', 'lançou visita': 'lançou uma visita', 'anexou PDF': 'anexou o PDF do projeto', 'rejeitou visita': 'rejeitou uma visita', 'excluiu visita': 'excluiu uma visita', 'corrigiu identificação': 'corrigiu a identificação', 'editou o negócio': 'editou o negócio', 'trocou vendedor': 'passou o negócio para outro vendedor' }[a] || String(a || '');
   }
 
   /* ---------- links ---------- */
@@ -336,7 +475,9 @@
     quandoCurto: quandoCurto, quandoLongo: quandoLongo, mesBR: mesBR, dataBR: dataBR, estrelas: estrelas,
     rotuloOpcao: rotuloOpcao, textoCampo: textoCampo, semAcento: semAcento, filtrar: filtrar, contarStatus: contarStatus,
     novasPendentes: novasPendentes, idsPendentes: idsPendentes, mesclar: mesclar, remover: remover, agruparPorStatus: agruparPorStatus, dividir: dividir,
-    valorInicial: valorInicial, igualValor: igualValor, alteracoes: alteracoes,
+    valorInicial: valorInicial, igualValor: igualValor, igualPorTipo: igualPorTipo, alteracoes: alteracoes, alteracoesNegocio: alteracoesNegocio, erroEdicaoNegocio: erroEdicaoNegocio,
+    simNao: simNao, parseNumeroBR: parseNumeroBR, textoValorHa: textoValorHa, textoCampoHa: textoCampoHa, versaoMenor: versaoMenor, SERVIDOR_MINIMO: SERVIDOR_MINIMO,
+    ordenarEtapas: ordenarEtapas, destinosTroca: destinosTroca, somarTroca: somarTroca, resumoTroca: resumoTroca,
     urlHttps: urlHttps, urlServidorValida: urlServidorValida, codigoNormal: codigoNormal, codificarCfg: codificarCfg, lerCfgDoHash: lerCfgDoHash,
     linkSeguro: linkSeguro, mapaUrl: mapaUrl, telefoneLink: telefoneLink, msgRede: msgRede, textoAplicado: textoAplicado,
     APP_SERVIDOR: APP_SERVIDOR, PERFIS: PERFIS, nomeOperador: nomeOperador, verificarServidor: verificarServidor, erroEnderecos: erroEnderecos,
