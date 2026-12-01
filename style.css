@@ -193,3 +193,17 @@ button:disabled { opacity: .5; cursor: default; }
 .pe-8 { background: #4FC3F7; }
 .par .v .etapa-no { font-weight: 600; }
 .par .v .ponto-etapa { width: 12px; height: 12px; }
+
+/* 1.3.0: excluir negócio (confirmação, lixeira de negócios) */
+#barra-neg .lote-botoes { flex-wrap: wrap; }
+#barra-neg .lote-botoes .b-perigo { flex: 1 1 auto; }
+.exc-neg { border-left: 5px solid var(--no); }
+.exc-neg h3 { color: var(--no); }
+.exc-risco { margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: var(--no-cl); color: var(--no); font-size: .88rem; }
+.exc-risco ul { margin: 4px 0 0; padding-left: 18px; }
+.exc-frase { color: var(--txt); }
+.exc-frase input { border-color: var(--no); }
+.exc-conseq { margin: 6px 0 0; padding-left: 18px; font-size: .9rem; color: var(--txt); }
+.exc-conseq li { margin-top: 4px; }
+.lixeira-sec { margin: 14px 0 4px; font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: var(--txt2); }
+.lixeira-sec:first-child { margin-top: 0; }
