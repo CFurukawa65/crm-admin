@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.2.0';
+  var VERSAO_APP = '1.2.1';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
 
@@ -47,6 +47,15 @@
 
   function urlDoApp() { return location.origin + location.pathname; }
   function nomeDe(v) { return v.cliente || v.fazenda || '(sem identificação)'; }
+
+  /** Etapa do funil: bolinha colorida + nome (a cor nunca vai sozinha). Com pilula=true vira um selo cinza, como os demais da lista. */
+  function etapaNo(etapa, pilula) {
+    var cls = L.classeEtapa(etapa);
+    return h('span', { class: 'etapa-no' + (pilula ? ' selo neutro' : '') }, [
+      cls ? h('span', { class: 'ponto-etapa ' + cls, 'aria-hidden': 'true' }) : null,
+      h('span', { texto: L.rotuloEtapa(S.defs.campos, etapa) }),
+    ]);
+  }
 
   /* ---------------- rede ---------------- */
 
@@ -881,7 +890,7 @@
 
   function cartaoNegocio(n) {
     var sub = [n.cliente ? n.fazenda : '', n.municipio].filter(Boolean).join(' · ');
-    var meta = [h('span', { class: 'selo neutro', texto: L.rotuloEtapa(S.defs.campos, n.etapa) })];
+    var meta = [etapaNo(n.etapa, true)];
     if (n.vendedor) meta.push(h('span', { texto: n.vendedor }));
     if (n.no_celular === false) meta.push(h('span', { class: 'selo aviso', texto: 'fora do celular' }));
     if (n.probabilidade) meta.push(h('span', { 'aria-label': 'Probabilidade ' + n.probabilidade + ' de 5', texto: L.estrelas(n.probabilidade) }));
@@ -959,7 +968,7 @@
       h('h3', { texto: 'Negócio' }), par('Cliente', n.cliente), par('Fazenda', n.fazenda), par('Município', n.municipio),
       par('Telefone', tel ? h('a', { href: tel, texto: n.telefone }) : n.telefone),
       par('Dono (carteira)', (n.dono || n.vendedor) ? (n.dono || n.vendedor) + (n.no_celular === true ? ' · no celular' : n.no_celular === false ? ' · fora do celular' : '') : ''),
-      par('Etapa', c.etapa ? L.rotuloEtapa(S.defs.campos, c.etapa) : ''), par('Visitas', n.n_visitas ? String(n.n_visitas) : ''),
+      par('Etapa', c.etapa ? etapaNo(c.etapa) : ''), par('Visitas', n.n_visitas ? String(n.n_visitas) : ''),
       par('Primeira / última', [L.quandoCurto(n.primeira), L.quandoCurto(n.ultima)].filter(Boolean).join(' → ')), par('Código', n.id),
       n.gps ? par('Local', link('Ver no mapa' + (n.gps.prec ? ' (±' + Math.round(n.gps.prec) + ' m)' : ''), L.mapaUrl(n.gps))) : null,
     ]));
