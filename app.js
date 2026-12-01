@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.2.1';
+  var VERSAO_APP = '1.3.0';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
 
@@ -13,7 +13,7 @@
     aberta: null, editando: false, lixeiraN: 0, camadaDetalhe: null,
     aba: 'visitas', perfil: '', extras: {},
     negocios: [], negInfo: { total: 0, truncado: false, etapas: [] }, negFiltro: { busca: '', vendedor: '', etapa: '' }, negLimite: 100,
-    negociosVelhos: false, carregandoNeg: false, fichaId: null, ficha: null,
+    negociosVelhos: false, carregandoNeg: false, fichaId: null, ficha: null, camadaFicha: null,
     selNeg: {}, ajustesEnviados: {},
   };
 
@@ -413,7 +413,7 @@
 
   /* ---------------- ações ---------------- */
 
-  function travar(sim) { S.ocupado = sim; renderLote(); document.body.style.cursor = sim ? 'progress' : ''; }
+  function travar(sim) { S.ocupado = sim; renderLote(); renderLoteNeg(); document.body.style.cursor = sim ? 'progress' : ''; }
 
   /** Muda a situação das visitas (em blocos de até 50). Guarda a situação anterior para o "Desfazer". */
   function aplicarStatus(ids, novo, semDesfazer) {
@@ -756,7 +756,7 @@
   function abrirMenu() {
     var itens = h('div', { class: 'menu-lista' }, [
       h('button', { type: 'button', onclick: function () { abrirLancar({ substitui: true }); } }, ['Lançar visita', h('small', { texto: 'Digitar uma visita em nome de um vendedor, com o PDF do projeto' })]),
-      h('button', { type: 'button', onclick: function () { abrirLixeira(true); } }, ['Lixeira', h('small', { texto: S.lixeiraN ? S.lixeiraN + ' visita(s) excluída(s) — dá para restaurar' : 'Nenhuma visita excluída' })]),
+      h('button', { type: 'button', onclick: function () { abrirLixeira(true); } }, ['Lixeira', h('small', { texto: S.lixeiraN ? S.lixeiraN + ' item(ns) na lixeira (visitas e negócios) — dá para restaurar' : 'Nada na lixeira' })]),
       h('button', { type: 'button', onclick: function () { fecharTopo(); mostrarConfig('', true); } }, ['Configurações', h('small', { texto: 'Servidor, código, seu nome e endereço do BI' })]),
       h('button', { type: 'button', onclick: function () { fecharTopo(); atualizarAgora(); } }, ['Atualizar agora']),
     ]);
@@ -770,21 +770,37 @@
     var lista = h('div', { class: 'bloco', id: 'lixeira-lista' }, [h('div', { class: 'carregando', texto: 'Carregando…' })]);
     abrirCamada(h('div', {}, [
       h('div', { class: 'folha-topo' }, [h('h2', { texto: 'Lixeira' }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Fechar', texto: '✕', onclick: fecharTopo })]),
-      h('div', { class: 'folha-corpo' }, [h('p', { class: 'nota', texto: 'Visitas excluídas ficam guardadas na aba "Visitas_excluídas" da planilha. Restaurar devolve a visita à lista e aos relatórios (próxima rodada do Processador).' }), lista]),
+      h('div', { class: 'folha-corpo' }, [h('p', { class: 'nota', texto: 'Negócios e visitas excluídos ficam guardados nas abas "Negócios_excluídos" e "Visitas_excluídas" da planilha. Restaurar devolve o que foi excluído às abas, aos relatórios e ao celular do vendedor (próxima rodada do Processador, até 10 min).' }), lista]),
     ]), { cheia: true, substitui: !!substitui });
     api('lixeira').then(function (r) {
       limpar(lista);
       if (!r.ok) { lista.appendChild(h('div', { class: 'vazio', texto: r.msg || 'Não consegui abrir a lixeira.' })); return; }
-      if (!r.itens.length) { lista.appendChild(h('div', { class: 'vazio', texto: 'A lixeira está vazia.' })); return; }
-      r.itens.forEach(function (it) {
-        var b = h('button', { type: 'button', class: 'b-sec', texto: 'Restaurar', disabled: S.offline });
-        b.addEventListener('click', function () {
-          b.disabled = true;
-          restaurar([it.id]).then(function (ok) { if (ok) { var linha = b.parentNode; if (linha && linha.parentNode) linha.parentNode.removeChild(linha); } else b.disabled = false; });
+      var negs = r.negocios || [], soltas = r.itens || [];
+      if (!negs.length && !soltas.length) { lista.appendChild(h('div', { class: 'vazio', texto: 'A lixeira está vazia.' })); return; }
+      if (negs.length) {
+        lista.appendChild(h('div', { class: 'lixeira-sec', texto: 'Negócios excluídos' }));
+        negs.forEach(function (it) {
+          var b = h('button', { type: 'button', class: 'b-sec', texto: 'Restaurar negócio', disabled: S.offline || !it.disponiveis });
+          b.addEventListener('click', function () {
+            b.disabled = true;
+            restaurarNegocios([it.id]).then(function (ok) { if (ok) { var linha = b.parentNode; if (linha && linha.parentNode) linha.parentNode.removeChild(linha); } else b.disabled = false; });
+          });
+          lista.appendChild(h('div', { class: 'item-lixeira' }, [
+            h('div', { class: 't' }, [it.rotulo || nomeCurto(it), h('small', { texto: L.metaNegocioExcluido(it) })]), b]));
         });
-        lista.appendChild(h('div', { class: 'item-lixeira' }, [
-          h('div', { class: 't' }, [nomeCurto(it), h('small', { texto: [it.vendedor, L.quandoCurto(it.quando), 'excluída em ' + L.quandoCurto(it.excluida_em), 'era ' + it.status_antes].filter(Boolean).join(' · ') })]), b]));
-      });
+      }
+      if (soltas.length) {
+        lista.appendChild(h('div', { class: 'lixeira-sec', texto: 'Visitas excluídas' }));
+        soltas.forEach(function (it) {
+          var b = h('button', { type: 'button', class: 'b-sec', texto: 'Restaurar', disabled: S.offline });
+          b.addEventListener('click', function () {
+            b.disabled = true;
+            restaurar([it.id]).then(function (ok) { if (ok) { var linha = b.parentNode; if (linha && linha.parentNode) linha.parentNode.removeChild(linha); } else b.disabled = false; });
+          });
+          lista.appendChild(h('div', { class: 'item-lixeira' }, [
+            h('div', { class: 't' }, [nomeCurto(it), h('small', { texto: [it.vendedor, L.quandoCurto(it.quando), 'excluída em ' + L.quandoCurto(it.excluida_em), 'era ' + it.status_antes].filter(Boolean).join(' · ') })]), b]));
+        });
+      }
     });
   }
   function nomeCurto(it) { return it.cliente || it.fazenda || '(sem identificação)'; }
@@ -850,6 +866,7 @@
     barra.hidden = !ids.length || !$('tela-config').hidden || S.aba !== 'negocios';
     $('neg-lote-texto').textContent = ids.length === 1 ? '1 negócio selecionado' : ids.length + ' negócios selecionados';
     $('neg-lote-trocar').disabled = S.offline || S.ocupado;
+    $('neg-lote-excluir').disabled = S.offline || S.ocupado;
   }
 
   function renderNegociosFiltros() {
@@ -928,7 +945,7 @@
   function abrirNegocio(id, substitui) {
     if (!id) return;
     S.fichaId = id; S.ficha = null;
-    abrirCamada(h('div', { id: 'ficha' }, []), { cheia: true, substitui: !!substitui, aoFechar: function () { S.fichaId = null; S.ficha = null; } });
+    S.camadaFicha = abrirCamada(h('div', { id: 'ficha' }, []), { cheia: true, substitui: !!substitui, aoFechar: function () { S.fichaId = null; S.ficha = null; S.camadaFicha = null; } });
     recarregarFicha();
   }
 
@@ -1005,6 +1022,9 @@
         h('button', { type: 'button', class: 'b-sec', texto: 'Editar negócio', disabled: off || !n.consolidado, onclick: function () { abrirEditarNegocio(n); } }),
         h('button', { type: 'button', class: 'b-sec', texto: 'Passar para outro vendedor', disabled: off || !n.consolidado, onclick: function () { abrirTrocarVendedor([n.id]); } }),
       ]),
+      h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [
+        h('button', { type: 'button', class: 'b-no', id: 'ficha-excluir', texto: 'Excluir negócio', disabled: off, onclick: function () { excluirNegocios([n.id]); } }),
+      ]),
     ]));
   }
 
@@ -1017,6 +1037,154 @@
       h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [h('button', { type: 'button', class: 'b-pri', texto: 'Entendi', onclick: function () { fecharTopo(); } })]),
     ]);
     abrirCamada(corpo, { alta: true, substitui: !!substitui });
+  }
+
+  /* ---------------- excluir o negócio inteiro (1.3.0) ---------------- */
+
+  /**
+   * Confirmação da exclusão: mostra cada negócio (cliente, fazenda, vendedor, etapa, visitas, valor do projeto com R$/ha),
+   * o que acontece, e pede para digitar a frase quando o negócio é de risco. Resolve { frases } ou null (cancelou).
+   */
+  function confirmarExclusaoNegocios(pv) {
+    return new Promise(function (resolve) {
+      var feito = false;
+      function fim(v) { if (feito) return; feito = true; resolve(v); }
+      var qtd = pv.prontos.length, frases = {};
+      var titulo = qtd === 1 ? 'Excluir negócio' : 'Excluir ' + qtd + ' negócios';
+      var ok = h('button', { type: 'button', class: 'b-perigo', id: 'exc-ok', texto: titulo, disabled: !L.frasesCompletas(pv.prontos, frases) });
+      var conferir = function () { ok.disabled = !L.frasesCompletas(pv.prontos, frases); };
+      ok.addEventListener('click', function () { if (ok.disabled) return; fim({ frases: frases }); fecharTopo(); });
+
+      var avisos = [];
+      if (pv.bloqueados.length) {
+        avisos.push(h('div', { class: 'aviso-bloco', id: 'exc-bloqueados' }, [h('b', { texto: 'Não serão excluídos:' })].concat(pv.bloqueados.map(function (it) {
+          return h('div', { texto: (it.rotulo || it.id) + ' — ' + it.bloqueado });
+        }))));
+      }
+      if (pv.naoEncontrados.length) {
+        avisos.push(h('div', { class: 'aviso-bloco' }, [pv.naoEncontrados.length === 1 ? '1 negócio não foi encontrado (talvez já tenha sido excluído).' : pv.naoEncontrados.length + ' negócios não foram encontrados (talvez já tenham sido excluídos).']));
+      }
+      var blocos = pv.prontos.map(function (it) {
+        var filhos = [h('h3', { texto: qtd === 1 ? 'Negócio a excluir' : (it.rotulo || it.cliente || it.id) })];
+        L.linhasExclusao(it).forEach(function (x) {
+          filhos.push(par(x.r, x.r === 'Valor do projeto' ? h('span', { class: 'destaque', texto: x.v }) : x.v));
+        });
+        if ((it.riscos || []).length) {
+          filhos.push(h('div', { class: 'exc-risco' }, [h('b', { texto: 'Atenção:' }), h('ul', {}, it.riscos.map(function (t) { return h('li', { texto: t }); }))]));
+        }
+        if (it.exige_frase) {
+          var campo = h('input', { type: 'text', class: 'exc-frase-campo', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Digite ' + it.frase + ' para confirmar' });
+          campo.addEventListener('input', function () { frases[it.id] = campo.value; conferir(); });
+          filhos.push(h('label', { class: 'campo exc-frase' }, ['Para confirmar, digite: ', h('b', { texto: it.frase }), campo]));
+        }
+        return h('div', { class: 'bloco largo exc-neg' }, filhos);
+      });
+      var conseq = h('div', { class: 'bloco largo' }, [h('h3', { texto: 'O que acontece' }), h('ul', { class: 'exc-conseq' }, L.CONSEQUENCIAS_EXCLUSAO.map(function (t) { return h('li', { texto: t }); }))]);
+
+      var corpo = h('div', { class: 'folha-corpo' }, [].concat(avisos, blocos, [conseq]));
+      abrirCamada(h('div', {}, [
+        h('div', { class: 'folha-topo' }, [h('h2', { texto: titulo }), h('button', { type: 'button', class: 'icone', style: 'color:var(--txt)', 'aria-label': 'Cancelar', texto: '✕', onclick: fecharTopo })]),
+        corpo,
+        h('div', { class: 'rodape-folha' }, [h('div', { class: 'linha-botoes', style: 'margin-top:4px' }, [h('button', { type: 'button', class: 'b-sec', texto: 'Cancelar', onclick: fecharTopo }), ok])]),
+      ]), { cheia: true, alta: true, aoFechar: function () { fim(null); } });
+    });
+  }
+
+  /** Exclui um ou vários negócios (até 20): pede a prévia ao servidor, mostra a confirmação e só então exclui. */
+  function excluirNegocios(ids) {
+    if (S.offline) { toast('Sem conexão: não dá para excluir agora.', true); return Promise.resolve(false); }
+    if (S.ocupado) return Promise.resolve(false);
+    var falhaSel = L.erroSelecaoExclusao(ids.length);
+    if (falhaSel) { toast(falhaSel, true); return Promise.resolve(false); }
+    travar(true);
+    return api('previa_exclusao', { negocios: ids }, 60000).then(function (r) {
+      travar(false);
+      if (!r.ok) {
+        if (r.erro === 'codigo') { mostrarConfig(r.msg); return false; }
+        toast(r.msg || 'Não consegui preparar a exclusão.', true);
+        return false;
+      }
+      var pv = L.separarPrevias(r.itens);
+      if (!pv.prontos.length) {
+        var linhas = pv.bloqueados.map(function (it) { return (it.rotulo || it.id) + ' — ' + it.bloqueado; });
+        if (pv.naoEncontrados.length) linhas.push('Negócio não encontrado (talvez já tenha sido excluído). Atualize a lista.');
+        informar('Nada pode ser excluído', linhas.length ? linhas : ['Nenhum negócio encontrado.']);
+        if (pv.naoEncontrados.length) S.negociosVelhos = true;
+        return false;
+      }
+      return confirmarExclusaoNegocios(pv).then(function (c) {
+        if (!c) return false;
+        travar(true);
+        return api('excluir_negocio', L.pedidoExclusao(pv.prontos, c.frases), 120000).then(function (r2) {
+          travar(false);
+          return depoisDeExcluirNegocios(r2);
+        });
+      });
+    });
+  }
+
+  /** Tira da tela (lista de negócios, visitas, seleções, ficha aberta) os negócios que acabaram de ser excluídos. Devolve true se fechou alguma camada. */
+  function tirarNegociosDaTela(ids) {
+    if (!ids.length) return false;
+    var set = {};
+    ids.forEach(function (i) { set[i] = true; });
+    var doNeg = function (v) { return !!(set[v.negocio] || set[v.negocio_app]); };
+    S.negocios = S.negocios.filter(function (n) { return !set[n.id]; });
+    S.negInfo.total = Math.max(0, S.negInfo.total - ids.length);
+    ids.forEach(function (i) { delete S.selNeg[i]; });
+    S.visitas.filter(doNeg).forEach(function (v) { delete S.sel[v.id]; });
+    S.visitas = S.visitas.filter(function (v) { return !doNeg(v); });
+    Object.keys(S.extras).forEach(function (i) { if (doNeg(S.extras[i])) delete S.extras[i]; });
+    S.lixeiraN += ids.length;
+    S.negociosVelhos = true;
+    var fechou = false;
+    var daFicha = S.fichaId && (set[S.fichaId] || (S.ficha && S.ficha.negocio && set[S.ficha.negocio.id]));
+    if (daFicha) { while (S.camadaFicha && pilha.indexOf(S.camadaFicha) >= 0) { fecharTopo(); fechou = true; } }
+    renderTudo();
+    if (S.aba === 'negocios') { renderNegocios(); renderLoteNeg(); }
+    carregar(true);
+    return fechou;
+  }
+
+  function depoisDeExcluirNegocios(r) {
+    if (!r.ok) {
+      if (r.erro === 'codigo') { mostrarConfig(r.msg); return false; }
+      if (r.erro === 'rede') {
+        S.negociosVelhos = true;
+        informar('Sem resposta do servidor', ['Não sei se a exclusão foi feita. Atualize a lista de negócios (⟳) antes de tentar de novo: se o negócio ainda estiver lá, nada foi excluído; se sumiu, ele está na lixeira.']);
+        return false;
+      }
+      informar('Nada foi excluído', [r.msg || 'Não consegui excluir.'].concat((r.bloqueados || []).map(function (b) { return (b.rotulo || b.id) + ' — ' + b.motivo; })));
+      return false;
+    }
+    var ex = (r.excluidos || []).map(function (x) { return x.id; });
+    var res = L.resumoExclusao(r);
+    var fechou = tirarNegociosDaTela(ex);
+    var mostrar = function () {
+      if (res.tom === 'ok') toast(res.titulo + ' Está na lixeira.', false, { rotulo: 'Desfazer', fn: function () { restaurarNegocios(ex); } });
+      else informar(res.titulo, res.linhas);
+    };
+    if (fechou) setTimeout(mostrar, 300); else mostrar();
+    return ex.length > 0;
+  }
+
+  /** Devolve negócios excluídos da lixeira (todas as linhas, com o mesmo dono). */
+  function restaurarNegocios(ids) {
+    if (S.offline) { toast('Sem conexão.', true); return Promise.resolve(false); }
+    return api('restaurar_negocio', { negocios: ids }, 120000).then(function (r) {
+      if (!r.ok) {
+        if (r.erro === 'codigo') { mostrarConfig(r.msg); return false; }
+        toast((r.msg || 'Não consegui restaurar o negócio.') + (r.erro === 'rede' ? ' Veja na lixeira se ele já voltou.' : ''), true);
+        return false;
+      }
+      var res = L.resumoRestauroNegocio(r), n = (r.restaurados || []).length;
+      S.lixeiraN = Math.max(0, S.lixeiraN - n);
+      alterou();
+      carregar(true);
+      if (S.aba === 'negocios') carregarNegocios(true);
+      if (res.tom === 'ok') toast(res.titulo); else informar(res.titulo, res.linhas);
+      return n > 0;
+    });
   }
 
   /* ---------------- editar o negócio inteiro ---------------- */
@@ -1384,6 +1552,7 @@
     });
     $('lote-limpar').addEventListener('click', function () { S.sel = {}; renderLista(); renderLote(); });
     $('neg-lote-trocar').addEventListener('click', function () { var ids = Object.keys(S.selNeg); if (ids.length) abrirTrocarVendedor(ids); });
+    $('neg-lote-excluir').addEventListener('click', function () { var ids = Object.keys(S.selNeg); if (ids.length) excluirNegocios(ids); });
     $('neg-lote-limpar').addEventListener('click', function () { S.selNeg = {}; renderNegocios(); renderLoteNeg(); });
     window.addEventListener('online', function () { if (S.cfg) { faixa(''); S.offline = false; carregar(true); if (S.aba === 'negocios') carregarNegocios(true); } });
     window.addEventListener('offline', function () { if (S.cfg) { S.offline = true; faixa('Sem conexão. Alterações ficam indisponíveis até voltar a internet.', false); renderTudo(); } });
