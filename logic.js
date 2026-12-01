@@ -275,7 +275,7 @@
   /* ---------- identidade do servidor, operador e perfil ---------- */
 
   var APP_SERVIDOR = 'crm-administrador';
-  var SERVIDOR_MINIMO = '1.2.0';
+  var SERVIDOR_MINIMO = '1.3.0';
 
   /** '1.10.0' < '1.2.0'? Compara número a número. */
   function versaoMenor(v, min) {
@@ -392,6 +392,113 @@
     return defs.filter(function (d) { return !d.legado || valorInicial(d, visita) !== ''; });
   }
 
+  /* ---------- excluir o negócio inteiro (1.3.0) ---------- */
+
+  /** Quantos negócios o servidor exclui por pedido. */
+  var LIMITE_EXCLUIR = 20;
+
+  function plural(n, um, varios) { return n + ' ' + (n === 1 ? um : varios); }
+
+  /** Mesma frase? Ignora acento, maiúsculas e espaços repetidos. Frase vazia nunca confere. */
+  function fraseConfere(digitada, frase) {
+    function n(s) { return semAcento(s).replace(/\s+/g, ' ').trim(); }
+    return n(frase) !== '' && n(digitada) === n(frase);
+  }
+
+  /** Mensagem se a seleção não puder ser excluída de uma vez ('' quando está bem). */
+  function erroSelecaoExclusao(qtd) {
+    if (!qtd) return 'Marque ao menos um negócio.';
+    if (qtd > LIMITE_EXCLUIR) return 'Dá para excluir até ' + LIMITE_EXCLUIR + ' negócios por vez (você marcou ' + qtd + '). Desmarque alguns.';
+    return '';
+  }
+
+  /** Linhas { r, v } que descrevem o negócio na confirmação. O valor do projeto sempre vem com o R$/ha. */
+  function linhasExclusao(it) {
+    var out = [];
+    if (it.cliente) out.push({ r: 'Cliente', v: it.cliente });
+    if (it.fazenda) out.push({ r: 'Fazenda', v: it.fazenda });
+    var dono = it.dono || it.vendedor;
+    if (dono) out.push({ r: 'Vendedor', v: dono });
+    out.push({ r: 'Etapa', v: it.etapa || 'Sem etapa' });
+    var partes = [];
+    if (it.n_liberadas) partes.push(plural(it.n_liberadas, 'liberada', 'liberadas'));
+    if (it.n_pendentes) partes.push(plural(it.n_pendentes, 'pendente', 'pendentes'));
+    if (it.n_rejeitadas) partes.push(plural(it.n_rejeitadas, 'rejeitada', 'rejeitadas'));
+    var v = plural(it.n_visitas || 0, 'visita', 'visitas') + (partes.length ? ' (' + partes.join(', ') + ')' : '');
+    if (it.n_ajustes) v += ' + ' + plural(it.n_ajustes, 'ajuste do escritório', 'ajustes do escritório');
+    out.push({ r: 'Vai para a lixeira', v: v });
+    var valor = textoValorProjeto({ valor_total: it.valor_total, rs_ha: it.rs_ha, area_ha: it.area_ha });
+    if (valor) out.push({ r: 'Valor do projeto', v: valor });
+    return out;
+  }
+
+  /** O que acontece ao excluir (mostrado em toda confirmação). */
+  var CONSEQUENCIAS_EXCLUSAO = [
+    'O negócio e todas as linhas dele vão para a lixeira: dá para restaurar depois.',
+    'Ele sai das abas e do celular do vendedor em até 10 minutos, e o vendedor é avisado.',
+    'Os áudios e os PDFs continuam guardados no Drive.',
+  ];
+
+  /** Separa o que a prévia do servidor devolveu: { prontos, bloqueados, naoEncontrados, exigem } (exigem é parte de prontos). */
+  function separarPrevias(itens) {
+    var r = { prontos: [], bloqueados: [], naoEncontrados: [], exigem: [] };
+    (itens || []).forEach(function (it) {
+      if (it.nao_encontrado) r.naoEncontrados.push(it);
+      else if (it.bloqueado) r.bloqueados.push(it);
+      else { r.prontos.push(it); if (it.exige_frase) r.exigem.push(it); }
+    });
+    return r;
+  }
+
+  /** Todas as frases exigidas foram digitadas certo? frases = { idDoNegocio: texto digitado }. */
+  function frasesCompletas(prontos, frases) {
+    frases = frases || {};
+    return (prontos || []).every(function (it) { return !it.exige_frase || fraseConfere(frases[it.id], it.frase); });
+  }
+
+  /** Corpo do pedido de exclusão: só leva a frase dos negócios que a exigem. */
+  function pedidoExclusao(prontos, frases) {
+    frases = frases || {};
+    var f = {};
+    (prontos || []).forEach(function (it) { if (it.exige_frase) f[it.id] = String(frases[it.id] == null ? '' : frases[it.id]).trim(); });
+    return { negocios: (prontos || []).map(function (it) { return it.id; }), frases: f };
+  }
+
+  /** O que dizer depois de excluir: { tom: 'ok'|'aviso', titulo, linhas[] }. */
+  function resumoExclusao(r) {
+    var ex = r.excluidos || [], linhas = [], tom = 'ok';
+    var titulo = ex.length === 1 ? 'Negócio excluído: ' + (ex[0].rotulo || ex[0].id) + '.' : ex.length ? ex.length + ' negócios excluídos.' : 'Nada foi excluído.';
+    if (ex.length) linhas.push('Estão na lixeira (Mais → Lixeira → Negócios excluídos) e podem ser restaurados. O Processador refaz as abas e o celular do vendedor em até 10 minutos.');
+    if ((r.bloqueados || []).length) { tom = 'aviso'; linhas.push(plural(r.bloqueados.length, 'negócio ficou', 'negócios ficaram') + ' de fora porque ' + (r.bloqueados.length === 1 ? 'tem' : 'têm') + ' linhas importadas do 3C (exclua pelo menu CRM da planilha).'); }
+    if ((r.nao_encontrados || []).length) { tom = 'aviso'; linhas.push(plural(r.nao_encontrados.length, 'negócio não foi encontrado', 'negócios não foram encontrados') + ' (talvez já excluído).'); }
+    if ((r.recusados || []).length) { tom = 'aviso'; linhas.push(plural(r.recusados.length, 'negócio ficou', 'negócios ficaram') + ' de fora: as linhas são grandes demais para a lixeira.'); }
+    if (!ex.length) tom = 'aviso';
+    return { tom: tom, titulo: titulo, linhas: linhas };
+  }
+
+  /** O que dizer depois de restaurar: { tom, titulo, linhas[] }. */
+  function resumoRestauroNegocio(r) {
+    var rs = r.restaurados || [], linhas = [], tom = 'ok';
+    var titulo = rs.length === 1 ? 'Negócio restaurado: ' + (rs[0].rotulo || rs[0].id) + '.' : rs.length ? rs.length + ' negócios restaurados.' : 'Nada foi restaurado.';
+    if (rs.length) linhas.push('O Processador o recoloca nas abas e no celular do vendedor em até 10 minutos.');
+    (r.parciais || []).forEach(function (p) { tom = 'aviso'; linhas.push(plural(p.ausentes, 'linha já não estava', 'linhas já não estavam') + ' na lixeira e ' + (p.ausentes === 1 ? 'não voltou' : 'não voltaram') + '.'); });
+    if ((r.nao_encontrados || []).length) { tom = 'aviso'; linhas.push(plural(r.nao_encontrados.length, 'negócio não foi encontrado', 'negócios não foram encontrados') + ' na lixeira.'); }
+    if ((r.sem_linhas || []).length) { tom = 'aviso'; linhas.push(plural(r.sem_linhas.length, 'negócio não tem', 'negócios não têm') + ' mais nenhuma linha na lixeira para voltar.'); }
+    if (!rs.length) tom = 'aviso';
+    return { tom: tom, titulo: titulo, linhas: linhas };
+  }
+
+  /** Linha de detalhe de um negócio na lixeira: "12 linhas · Negociação · dono Adilson · excluído em 01/12/2026 10:15 por Administrador". */
+  function metaNegocioExcluido(n) {
+    var p = [plural(n.n_linhas || 0, 'linha', 'linhas')];
+    if (n.etapa) p.push(n.etapa);
+    if (n.dono) p.push('dono ' + n.dono);
+    p.push('excluído em ' + quandoLongo(n.excluido_em) + (n.por ? ' por ' + n.por : ''));
+    var s = p.join(' · ');
+    if (n.n_linhas && n.disponiveis < n.n_linhas) s += ' · só ' + n.disponiveis + ' das ' + n.n_linhas + ' linhas ainda estão na lixeira';
+    return s;
+  }
+
   /* ---------- lançamento de visita ---------- */
 
   function hojeISO(d) {
@@ -454,7 +561,7 @@
 
   /** "alteração" que o app mostra na ficha (ação do registro). */
   function rotuloAlteracao(a) {
-    return { 'editou visita': 'editou uma visita', 'lançou visita': 'lançou uma visita', 'anexou PDF': 'anexou o PDF do projeto', 'rejeitou visita': 'rejeitou uma visita', 'excluiu visita': 'excluiu uma visita', 'corrigiu identificação': 'corrigiu a identificação', 'editou o negócio': 'editou o negócio', 'trocou vendedor': 'passou o negócio para outro vendedor' }[a] || String(a || '');
+    return { 'editou visita': 'editou uma visita', 'lançou visita': 'lançou uma visita', 'anexou PDF': 'anexou o PDF do projeto', 'rejeitou visita': 'rejeitou uma visita', 'excluiu visita': 'excluiu uma visita', 'corrigiu identificação': 'corrigiu a identificação', 'editou o negócio': 'editou o negócio', 'trocou vendedor': 'passou o negócio para outro vendedor', 'excluiu o negócio': 'excluiu o negócio', 'restaurou o negócio': 'restaurou o negócio' }[a] || String(a || '');
   }
 
   /* ---------- links ---------- */
@@ -493,5 +600,7 @@
     APP_SERVIDOR: APP_SERVIDOR, PERFIS: PERFIS, nomeOperador: nomeOperador, verificarServidor: verificarServidor, erroEnderecos: erroEnderecos,
     filtrarNegocios: filtrarNegocios, rotuloEtapa: rotuloEtapa, ETAPAS_FUNIL: ETAPAS_FUNIL, classeEtapa: classeEtapa, motivosDaEtapa: motivosDaEtapa, camposVisiveis: camposVisiveis,
     hojeISO: hojeISO, dataValida: dataValida, erroLancamento: erroLancamento, pedidoLancamento: pedidoLancamento, rotuloAlteracao: rotuloAlteracao,
+    LIMITE_EXCLUIR: LIMITE_EXCLUIR, fraseConfere: fraseConfere, erroSelecaoExclusao: erroSelecaoExclusao, linhasExclusao: linhasExclusao, CONSEQUENCIAS_EXCLUSAO: CONSEQUENCIAS_EXCLUSAO,
+    separarPrevias: separarPrevias, frasesCompletas: frasesCompletas, pedidoExclusao: pedidoExclusao, resumoExclusao: resumoExclusao, resumoRestauroNegocio: resumoRestauroNegocio, metaNegocioExcluido: metaNegocioExcluido,
   };
 });
