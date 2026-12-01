@@ -332,6 +332,16 @@
     return etapa ? (d ? rotuloOpcao(d, etapa) : String(etapa)) : 'Sem etapa';
   }
 
+  /** As 8 etapas do funil, na ordem oficial. A posição define a cor da bolinha (as cores estão no style.css, classes pe-1 a pe-8). */
+  var ETAPAS_FUNIL = ['Prospecção', 'Oportunidade Mapeada', 'Projetos', 'Apresentação', 'Negociação', 'Fechamento', 'Perdidos', 'Arquivado'];
+
+  /** Classe CSS da bolinha da etapa ('pe-1' a 'pe-8'). Etapa vazia ou desconhecida: '' (sem bolinha). Ignora acento e maiúsculas. */
+  function classeEtapa(etapa) {
+    var t = semAcento(etapa).trim();
+    for (var i = 0; i < ETAPAS_FUNIL.length; i++) if (semAcento(ETAPAS_FUNIL[i]) === t) return 'pe-' + (i + 1);
+    return '';
+  }
+
   /** Motivos aceitos para a etapa (lista de valores) ou null quando a etapa não restringe o motivo. */
   function motivosDaEtapa(motivosPorEtapa, etapa) {
     var l = motivosPorEtapa && motivosPorEtapa[etapa];
@@ -481,7 +491,7 @@
     urlHttps: urlHttps, urlServidorValida: urlServidorValida, codigoNormal: codigoNormal, codificarCfg: codificarCfg, lerCfgDoHash: lerCfgDoHash,
     linkSeguro: linkSeguro, mapaUrl: mapaUrl, telefoneLink: telefoneLink, msgRede: msgRede, textoAplicado: textoAplicado,
     APP_SERVIDOR: APP_SERVIDOR, PERFIS: PERFIS, nomeOperador: nomeOperador, verificarServidor: verificarServidor, erroEnderecos: erroEnderecos,
-    filtrarNegocios: filtrarNegocios, rotuloEtapa: rotuloEtapa, motivosDaEtapa: motivosDaEtapa, camposVisiveis: camposVisiveis,
+    filtrarNegocios: filtrarNegocios, rotuloEtapa: rotuloEtapa, ETAPAS_FUNIL: ETAPAS_FUNIL, classeEtapa: classeEtapa, motivosDaEtapa: motivosDaEtapa, camposVisiveis: camposVisiveis,
     hojeISO: hojeISO, dataValida: dataValida, erroLancamento: erroLancamento, pedidoLancamento: pedidoLancamento, rotuloAlteracao: rotuloAlteracao,
   };
 });
