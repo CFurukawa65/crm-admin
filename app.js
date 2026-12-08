@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.3.0';
+  var VERSAO_APP = '1.3.2';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
 
@@ -116,8 +116,11 @@
     return new Promise(function (resolve) {
       var feito = false;
       function fim(v) { if (feito) return; feito = true; resolve(v); }
+      var paragrafos = (Array.isArray(texto) ? texto : [texto]).map(function (t) {
+        return h('p', { texto: t, style: 'margin:4px 0 0;color:var(--txt);font-size:1rem;overflow-wrap:anywhere' });
+      });
       var corpo = h('div', { class: 'folha-corpo' }, [
-        h('div', { class: 'bloco' }, [h('h3', { texto: titulo }), h('p', { texto: texto, style: 'margin:4px 0 0;color:var(--txt);font-size:1rem' })]),
+        h('div', { class: 'bloco' }, [h('h3', { texto: titulo })].concat(paragrafos)),
         h('div', { class: 'linha-botoes', style: 'margin-top:0' }, [
           h('button', { type: 'button', class: 'b-sec', texto: 'Cancelar', onclick: function () { fecharTopo(); } }),
           h('button', { type: 'button', class: perigo ? 'b-perigo' : 'b-pri', texto: rotuloOk, onclick: function () { fim(true); fecharTopo(); } }),
@@ -188,10 +191,12 @@
     var erro = h('div', { class: 'erro-form', id: 'cfg-erro', hidden: !msg, texto: msg || '' });
     var salvar = h('button', { type: 'button', class: 'b-pri', id: 'cfg-salvar', texto: 'Salvar e entrar' });
     salvar.addEventListener('click', function () {
-      var u = L.urlServidorValida(inU.value), c = L.codigoNormal(inC.value || (S.cfg ? S.cfg.c : '')), b = inB.value.trim(), o = L.nomeOperador(inO.value);
+      var u = L.urlServidorValida(inU.value), b = inB.value.trim(), o = L.nomeOperador(inO.value);
+      var mudouServidor = !!(S.cfg && u && S.cfg.u !== u); // o código guardado é do endereço antigo: não segue para outro
+      var c = L.codigoNormal(inC.value || (S.cfg && !mudouServidor ? S.cfg.c : ''));
       var falha = null;
       if (!u) falha = 'O endereço do servidor deve começar com https://script.google.com/macros/s/ e terminar em /exec.';
-      else if (!/^[A-Z0-9]{6,32}$/.test(c)) falha = 'Digite o código de acesso (letras e números).';
+      else if (!/^[A-Z0-9]{6,32}$/.test(c)) falha = mudouServidor && !inC.value.trim() ? 'O endereço do servidor mudou: digite o código de acesso deste servidor.' : 'Digite o código de acesso (letras e números).';
       else if (!o) falha = 'Informe o seu nome (de 2 a 40 letras): ele aparece no registro de tudo o que você altera.';
       else falha = L.erroEnderecos(u, b) || null;
       if (falha) { erro.textContent = falha; erro.hidden = false; return; }
@@ -214,7 +219,7 @@
     el.appendChild(h('p', { texto: 'Este app serve ao administrador e ao auxiliar (escritório): o código de acesso define o perfil. Informe o endereço do servidor (implantação do Apps Script do administrador) e o seu código. Ficam salvos só neste aparelho.' }));
     el.appendChild(erro);
     el.appendChild(h('label', { class: 'campo' }, ['Endereço do servidor (termina em /exec)', inU]));
-    el.appendChild(h('label', { class: 'campo' }, ['Código de acesso', S.cfg ? h('span', { class: 'dica', texto: ' (deixe em branco para manter o atual)' }) : null, inC]));
+    el.appendChild(h('label', { class: 'campo' }, ['Código de acesso', S.cfg ? h('span', { class: 'dica', texto: ' (em branco mantém o atual; se mudar o endereço, digite de novo)' }) : null, inC]));
     el.appendChild(h('label', { class: 'campo' }, ['Seu nome ', h('span', { class: 'dica', texto: '(aparece no registro das alterações)' }), inO]));
     el.appendChild(h('label', { class: 'campo' }, ['Endereço do BI ', h('span', { class: 'dica', texto: '(opcional — se o administrador já o gravou no servidor, deixe em branco)' }), inB]));
     var botoes = [salvar];
@@ -1560,17 +1565,60 @@
     setInterval(function () { if (!document.hidden && S.cfg && !S.ocupado && !S.editando && $('tela-config').hidden && navigator.onLine !== false) carregar(true); }, 60000);
   }
 
+  /* ---------------- link de configuração: nada é trocado sem confirmação ---------------- */
+
+  /** Endereço curto para comparar: começo e fim da identificação do Apps Script; outro tipo de endereço aparece inteiro. */
+  function enderecoCurto(u) {
+    var m = /^https:\/\/script\.google\.com\/macros\/s\/([\w-]+)\/exec(?:[?#].*)?$/.exec(String(u || ''));
+    if (!m) return String(u || '').slice(0, 120);
+    var id = m[1];
+    return '…/s/' + (id.length > 16 ? id.slice(0, 8) + '…' + id.slice(-6) : id) + '/exec';
+  }
+
+  function mesmaCfg(a, b) {
+    return !!a && !!b && ['u', 'c', 'b', 'o'].every(function (k) { return String(a[k] || '') === String(b[k] || ''); });
+  }
+
+  /** O que a pessoa precisa ver antes de aceitar o link (o código de acesso nunca é mostrado). */
+  function textosDoLink(novo, atual) {
+    var comparar = function (k) {
+      if (!atual || !atual[k]) return '';
+      return atual[k] === novo[k] ? ' (o mesmo de hoje)' : ' (MUDA; hoje: ' + enderecoCurto(atual[k]) + ')';
+    };
+    return [
+      'Só confirme se foi você que gerou o link ou se ele veio do administrador.',
+      'Servidor: ' + enderecoCurto(novo.u) + comparar('u'),
+      'Endereço do BI: ' + (novo.b ? enderecoCurto(novo.b) + comparar('b') : 'não vem no link'),
+      'Código de acesso: ' + (atual && atual.c === novo.c ? 'o mesmo de hoje' : 'o que vem no link'),
+      'Seu nome: ' + (novo.o || 'não vem no link'),
+    ];
+  }
+
   function iniciar() {
     var hashOriginal = location.hash || '';
     var doHash = L.lerCfgDoHash(hashOriginal);
     if (hashOriginal) { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* sem histórico */ } }
-    if (doHash) gravarLS(CH_CFG, doHash);
-    S.cfg = lerLS(CH_CFG);
     ligarEventos();
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { /* sem offline */ });
+    var atual = lerLS(CH_CFG);
+    if (doHash && !mesmaCfg(doHash, atual)) {
+      confirmar('Usar a configuração do link?', textosDoLink(doHash, atual), 'Usar o link').then(function (ok) {
+        if (ok) {
+          if (!atual || atual.u !== doHash.u) apagarLS(CH_FEED); // dados guardados eram de outro servidor
+          gravarLS(CH_CFG, doHash);
+        }
+        entrar('');
+      });
+      return;
+    }
+    entrar(/cfg=/.test(hashOriginal) && !doHash ? 'O link de configuração está incompleto ou inválido. Digite os dados abaixo.' : '');
+  }
+
+  function entrar(avisoSemCfg) {
+    S.cfg = lerLS(CH_CFG);
     if (!S.cfg || !L.urlServidorValida(S.cfg.u) || !S.cfg.c) {
       S.cfg = null;
-      mostrarConfig(/cfg=/.test(hashOriginal) && !doHash ? 'O link de configuração está incompleto ou inválido. Digite os dados abaixo.' : '');
+      mostrarConfig(avisoSemCfg);
       return;
     }
     if (!L.nomeOperador(S.cfg.o)) { mostrarConfig('Esta versão registra quem altera cada coisa. Informe o seu nome para continuar (o código e o endereço já estão salvos).'); return; }
