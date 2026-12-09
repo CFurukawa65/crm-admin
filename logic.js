@@ -89,6 +89,20 @@
     var base = fmtReais(v, Number(v) % 1 ? 2 : 0);
     return ehNum(area) && Number(area) > 0 ? base + ' · ' + fmtReais(Number(v) / Number(area)) + '/ha' : base;
   }
+  /* ---------- relatos (1.4.0) ---------- */
+  function ehRelato(d) { return d.tipo === 'texto' && (!!d.longo || d.key === 'participantes' || d.key === 'pagamento_detalhe'); }
+  /** Registros anteriores de um relato (só visitas liberadas, na ordem recebida), tirando o que já aparece como atual. */
+  function anteriores(visitas, key, atual) {
+    var a = String(atual || '').trim(), tirou = false, saida = [];
+    (visitas || []).forEach(function (v) {
+      var t = v.status === 'Liberada' && v.campos && typeof v.campos[key] === 'string' ? v.campos[key].trim() : '';
+      if (!t) return;
+      if (!tirou && t === a) { tirou = true; return; }
+      saida.push({ quando: v.quando, vendedor: v.vendedor, texto: t });
+    });
+    return saida;
+  }
+
   /** Como textoCampo, mas com o R$/ha nos campos de valor. */
   function textoCampoHa(def, v, area) { return def.tipo === 'valor' ? textoValorHa(v, area) : textoCampo(def, v); }
 
@@ -593,7 +607,7 @@
     rotuloOpcao: rotuloOpcao, textoCampo: textoCampo, semAcento: semAcento, filtrar: filtrar, contarStatus: contarStatus,
     novasPendentes: novasPendentes, idsPendentes: idsPendentes, mesclar: mesclar, remover: remover, agruparPorStatus: agruparPorStatus, dividir: dividir,
     valorInicial: valorInicial, igualValor: igualValor, igualPorTipo: igualPorTipo, alteracoes: alteracoes, alteracoesNegocio: alteracoesNegocio, erroEdicaoNegocio: erroEdicaoNegocio,
-    simNao: simNao, parseNumeroBR: parseNumeroBR, textoValorHa: textoValorHa, textoCampoHa: textoCampoHa, versaoMenor: versaoMenor, SERVIDOR_MINIMO: SERVIDOR_MINIMO,
+    simNao: simNao, parseNumeroBR: parseNumeroBR, textoValorHa: textoValorHa, textoCampoHa: textoCampoHa, ehRelato: ehRelato, anteriores: anteriores, versaoMenor: versaoMenor, SERVIDOR_MINIMO: SERVIDOR_MINIMO,
     ordenarEtapas: ordenarEtapas, destinosTroca: destinosTroca, somarTroca: somarTroca, resumoTroca: resumoTroca,
     urlHttps: urlHttps, urlServidorValida: urlServidorValida, codigoNormal: codigoNormal, codificarCfg: codificarCfg, lerCfgDoHash: lerCfgDoHash,
     linkSeguro: linkSeguro, mapaUrl: mapaUrl, telefoneLink: telefoneLink, msgRede: msgRede, textoAplicado: textoAplicado,

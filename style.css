@@ -207,3 +207,14 @@ button:disabled { opacity: .5; cursor: default; }
 .exc-conseq li { margin-top: 4px; }
 .lixeira-sec { margin: 14px 0 4px; font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: var(--txt2); }
 .lixeira-sec:first-child { margin-top: 0; }
+
+/* 1.4.0: relatos em largura total, com os registros anteriores */
+.relato { padding: 8px 0; border-top: 1px solid #eef2f0; font-size: .95rem; }
+.relato:first-of-type { border-top: 0; }
+.relato .k { color: var(--txt2); font-size: .82rem; font-weight: 650; }
+.relato .txt { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.ver-ant { background: none; border: 0; padding: 6px 0; min-height: 40px; color: var(--verde-esc); font-weight: 650; text-decoration: underline; cursor: pointer; }
+.anteriores { border-left: 3px solid var(--verde-cl); padding-left: 10px; }
+.anteriores .ant { padding: 6px 0; }
+.anteriores small { display: block; color: var(--txt2); }
+.hist-item { white-space: pre-wrap; }

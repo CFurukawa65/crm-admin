@@ -2,11 +2,12 @@
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.3.2';
+  var VERSAO_APP = '1.4.0';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
 
   var S = {
+    antAbertos: {},
     cfg: null, dados: null, visitas: [], defs: { campos: [], ident: [], motivos_por_etapa: {}, etapas: [] },
     filtro: { status: 'Pendente', vendedor: '', busca: '' }, sel: {},
     offline: false, carregando: false, ocupado: false, ultimaCarga: 0, idsVistos: null,
@@ -515,6 +516,40 @@
     if (v === '' || v === null || v === undefined) return null;
     return h('div', { class: 'par' }, [h('span', { class: 'k', texto: k }), h('span', { class: 'v' + (extra ? ' ' + extra : '') }, [v instanceof Node ? v : String(v)])]);
   }
+  /** Relato em largura total, título em cima e os registros anteriores recolhidos. */
+  function relato(rot, texto, ant, chave) {
+    if (texto === '' || texto === null || texto === undefined) return null;
+    var filhos = [h('div', { class: 'k', texto: rot }), h('div', { class: 'txt', texto: String(texto) })];
+    if (ant && ant.length) {
+      var lista = h('div', { class: 'anteriores' }, ant.map(function (x) {
+        return h('div', { class: 'ant' }, [h('small', { texto: [L.quandoCurto(x.quando), x.vendedor].filter(Boolean).join(' · ') }), h('div', { class: 'txt', texto: x.texto })]);
+      }));
+      var botao = h('button', { type: 'button', class: 'ver-ant' }, []);
+      var pintar = function () {
+        var aberto = !!S.antAbertos[chave];
+        lista.hidden = !aberto;
+        botao.textContent = aberto ? 'ocultar anteriores' : 'ver anteriores (' + ant.length + ')';
+        botao.setAttribute('aria-expanded', String(aberto));
+      };
+      botao.addEventListener('click', function () { S.antAbertos[chave] = !S.antAbertos[chave]; pintar(); });
+      pintar();
+      filhos.push(botao, lista);
+    }
+    return h('div', { class: 'relato' }, filhos);
+  }
+
+  /** Separa os campos curtos (rótulo ao lado) dos relatos (largura total). */
+  function camposEmBlocos(c, area, tituloCurtos, tituloRelatos, visitas, negocio) {
+    var curtos = [], relatos = [];
+    S.defs.campos.forEach(function (d) {
+      var txt = L.textoCampoHa(d, c[d.key], area);
+      var el = L.ehRelato(d) ? relato(d.rotulo, txt, visitas ? L.anteriores(visitas, d.key, c[d.key]) : null, negocio + '|' + d.key) : par(d.rotulo, txt);
+      if (el) (L.ehRelato(d) ? relatos : curtos).push(el);
+    });
+    return [curtos.length ? h('div', { class: 'bloco' }, [h('h3', { texto: tituloCurtos })].concat(curtos)) : null,
+      relatos.length ? h('div', { class: 'bloco largo' }, [h('h3', { texto: tituloRelatos })].concat(relatos)) : null].filter(Boolean);
+  }
+
   function link(rot, url) { return url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', texto: rot }) : null; }
 
   /** Bloco "Projeto lido do PDF": valor, custo por hectare (R$/ha) e números do projeto. */
@@ -590,8 +625,8 @@
     if (bp) corpo.appendChild(bp);
 
     var areaV = v.projeto && L.ehNum(v.projeto.area_ha) ? Number(v.projeto.area_ha) : null;
-    var linhas = S.defs.campos.map(function (d) { return par(d.rotulo, L.textoCampoHa(d, c[d.key], areaV)); }).filter(Boolean);
-    if (linhas.length) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: v.ajuste ? 'O que foi alterado' : 'O que foi registrado' })].concat(linhas)));
+    camposEmBlocos(c, areaV, v.ajuste ? 'O que foi alterado' : 'O que foi registrado', v.ajuste ? 'Relatos alterados' : 'Relatos desta visita', null, v.id)
+      .forEach(function (el) { corpo.appendChild(el); });
     if (v.revisar) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: 'A conferir' }), h('div', { class: 'par' }, [h('span', { class: 'v', texto: v.revisar })])]));
 
     var links = [link('Abrir PDF do projeto', L.linkSeguro(v.pdf_url)), link('Abrir pasta', L.linkSeguro(v.pasta_url)),
@@ -662,8 +697,8 @@
       var semBranco = def.obrigatorio && ini !== '';
       entrada = h('select', {}, (semBranco ? [] : [h('option', { value: '', texto: def.obrigatorio ? '— escolha —' : '— em branco —' })]).concat(ops.map(function (o) { return h('option', { value: o[0], texto: o[1], selected: o[0] === ini }); })));
       entrada.value = ini;
-    } else if (def.tipo === 'texto' && def.longo) {
-      entrada = h('textarea', { maxlength: '1500', value: ini });
+    } else if (def.tipo === 'texto' && (L.ehRelato(def) || String(ini || '').length > 80)) {
+      entrada = h('textarea', { maxlength: '20000', rows: String(ini || '').length > 300 ? '12' : null, value: ini });
     } else if (def.tipo === 'mes') {
       entrada = h('input', { type: 'month', value: /^\d{4}-\d{2}$/.test(ini) ? ini : '' });
     } else if (def.tipo === 'data') {
@@ -997,8 +1032,8 @@
     var bp = blocoProjeto(n.projeto);
     if (bp) corpo.appendChild(bp);
     var areaN = n.projeto && L.ehNum(n.projeto.area_ha) ? Number(n.projeto.area_ha) : null;
-    var linhas = S.defs.campos.map(function (d) { return par(d.rotulo, L.textoCampoHa(d, c[d.key], areaN)); }).filter(Boolean);
-    if (linhas.length) corpo.appendChild(h('div', { class: 'bloco' }, [h('h3', { texto: 'Situação atual do negócio' })].concat(linhas)));
+    camposEmBlocos(c, areaN, 'Situação atual do negócio', 'Relatos (o mais recente de cada campo)', r.visitas, n.id)
+      .forEach(function (el) { corpo.appendChild(el); });
 
     var itens = (r.visitas || []).map(function (v) {
       var botao = h('button', { type: 'button', class: 'item-visita' }, [
