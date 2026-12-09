@@ -1,6 +1,6 @@
 /* CRM Irrigação · Gestão (administrador + escritório) — service worker: guarda a "casca" do app para abrir sem internet.
    Os dados (visitas, negócios) NUNCA passam por aqui: o app fala direto com o servidor e guarda a última cópia no próprio aparelho. */
-const VERSAO = 'crm-admin-1.3.2';
+const VERSAO = 'crm-admin-1.4.0';
 const ARQUIVOS = ['./', './index.html', './style.css', './logic.js', './app.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'];
 
