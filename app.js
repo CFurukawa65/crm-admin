@@ -2,9 +2,11 @@
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.4.0';
+  var VERSAO_APP = '1.4.1';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
+  var NEG_REFRESCO_ABA = 15000;    // ao abrir a aba Negócios: busca de novo se a última busca tem mais de 15 s
+  var NEG_REFRESCO_AUTO = 150000;  // com a aba aberta: busca sozinha (o relógio confere a cada 60 s, então na prática a cada ~3 minutos)
 
   var S = {
     antAbertos: {},
@@ -14,7 +16,7 @@
     aberta: null, editando: false, lixeiraN: 0, camadaDetalhe: null,
     aba: 'visitas', perfil: '', extras: {},
     negocios: [], negInfo: { total: 0, truncado: false, etapas: [] }, negFiltro: { busca: '', vendedor: '', etapa: '' }, negLimite: 100,
-    negociosVelhos: false, carregandoNeg: false, fichaId: null, ficha: null, camadaFicha: null,
+    negociosVelhos: false, carregandoNeg: false, negUltima: 0, fichaId: null, ficha: null, camadaFicha: null,
     selNeg: {}, ajustesEnviados: {},
   };
 
@@ -850,7 +852,8 @@
   function irParaAba(aba) {
     mostrarTela(aba);
     if (aba === 'negocios') {
-      if (!S.negocios.length || S.negociosVelhos) carregarNegocios(!!S.negocios.length); else renderNegocios();
+      var tem = S.negocios.length > 0;
+      if (!tem || S.negociosVelhos || Date.now() - S.negUltima > NEG_REFRESCO_ABA) carregarNegocios(tem); else renderNegocios();
     }
     if (aba === 'bi') renderBi();
     renderLote(); renderLoteNeg();
@@ -876,7 +879,15 @@
 
   /* ---------------- negócios ---------------- */
 
-  function carregarNegocios(silencioso) {
+  /** Atualização automática: só com a aba Negócios aberta, a tela de conexão fechada, sem ficha/edição/confirmação aberta nem operação em andamento. */
+  function atualizarNegociosSozinho(minimoMs) {
+    if (!S.cfg || S.aba !== 'negocios' || document.hidden || navigator.onLine === false) return;
+    if (S.ocupado || S.editando || S.carregandoNeg || pilha.length || !$('tela-config').hidden) return;
+    if (Date.now() - S.negUltima < minimoMs) return;
+    carregarNegocios(true, true);
+  }
+
+  function carregarNegocios(silencioso, automatico) {
     if (S.carregandoNeg || !S.cfg) return Promise.resolve();
     S.carregandoNeg = true;
     $('btn-atualizar').disabled = true;
@@ -887,9 +898,10 @@
       if (!r.ok) {
         if (r.erro === 'codigo' || r.erro === 'sem_codigo') { mostrarConfig(r.msg); return; }
         if (!S.negocios.length) limpar($('neg-lista')).appendChild(h('div', { class: 'vazio', texto: r.msg || 'Não consegui carregar os negócios.' }));
-        else toast(r.msg || 'Não consegui atualizar os negócios.', true);
+        else if (!automatico) toast(r.msg || 'Não consegui atualizar os negócios.', true);
         return;
       }
+      S.negUltima = Date.now();
       S.negocios = r.negocios || [];
       S.negInfo = { total: r.total || 0, truncado: !!r.truncado, etapas: r.etapas || [] };
       S.negociosVelhos = false;
@@ -929,6 +941,7 @@
     renderNegociosFiltros();
     var vis = L.filtrarNegocios(S.negocios, S.negFiltro), el = limpar($('neg-lista')), res = limpar($('neg-resumo'));
     res.appendChild(h('span', { texto: (vis.length === 1 ? '1 negócio' : vis.length + ' negócios') + (S.negInfo.truncado ? ' (os ' + S.negocios.length + ' mais recentes de ' + S.negInfo.total + ')' : '') }));
+    if (S.negUltima) res.appendChild(h('span', { id: 'neg-atualizado', texto: ' · atualizado às ' + horaDe(S.negUltima) }));
     if (vis.length > 1 && !S.offline) {
       var todos = vis.every(function (x) { return S.selNeg[x.id]; });
       res.appendChild(document.createTextNode(' · '));
@@ -949,7 +962,6 @@
     var sub = [n.cliente ? n.fazenda : '', n.municipio].filter(Boolean).join(' · ');
     var meta = [etapaNo(n.etapa, true)];
     if (n.vendedor) meta.push(h('span', { texto: n.vendedor }));
-    if (n.no_celular === false) meta.push(h('span', { class: 'selo aviso', texto: 'fora do celular' }));
     if (n.probabilidade) meta.push(h('span', { 'aria-label': 'Probabilidade ' + n.probabilidade + ' de 5', texto: L.estrelas(n.probabilidade) }));
     if (n.ultima) meta.push(h('span', { texto: 'visita ' + L.quandoCurto(n.ultima) }));
     var valor = L.textoValorProjeto({ valor_total: n.valor_total, rs_ha: n.rs_ha, area_ha: n.area_ha });
@@ -1024,7 +1036,7 @@
     corpo.appendChild(h('div', { class: 'bloco' }, [
       h('h3', { texto: 'Negócio' }), par('Cliente', n.cliente), par('Fazenda', n.fazenda), par('Município', n.municipio),
       par('Telefone', tel ? h('a', { href: tel, texto: n.telefone }) : n.telefone),
-      par('Dono (carteira)', (n.dono || n.vendedor) ? (n.dono || n.vendedor) + (n.no_celular === true ? ' · no celular' : n.no_celular === false ? ' · fora do celular' : '') : ''),
+      par('Dono (carteira)', (n.dono || n.vendedor) ? (n.dono || n.vendedor) : ''),
       par('Etapa', c.etapa ? etapaNo(c.etapa) : ''), par('Visitas', n.n_visitas ? String(n.n_visitas) : ''),
       par('Primeira / última', [L.quandoCurto(n.primeira), L.quandoCurto(n.ultima)].filter(Boolean).join(' → ')), par('Código', n.id),
       n.gps ? par('Local', link('Ver no mapa' + (n.gps.prec ? ' (±' + Math.round(n.gps.prec) + ' m)' : ''), L.mapaUrl(n.gps))) : null,
@@ -1596,8 +1608,14 @@
     $('neg-lote-limpar').addEventListener('click', function () { S.selNeg = {}; renderNegocios(); renderLoteNeg(); });
     window.addEventListener('online', function () { if (S.cfg) { faixa(''); S.offline = false; carregar(true); if (S.aba === 'negocios') carregarNegocios(true); } });
     window.addEventListener('offline', function () { if (S.cfg) { S.offline = true; faixa('Sem conexão. Alterações ficam indisponíveis até voltar a internet.', false); renderTudo(); } });
-    document.addEventListener('visibilitychange', function () { if (!document.hidden && S.cfg && Date.now() - S.ultimaCarga > 20000 && $('tela-config').hidden) carregar(true); });
-    setInterval(function () { if (!document.hidden && S.cfg && !S.ocupado && !S.editando && $('tela-config').hidden && navigator.onLine !== false) carregar(true); }, 60000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && S.cfg && Date.now() - S.ultimaCarga > 20000 && $('tela-config').hidden) carregar(true);
+      atualizarNegociosSozinho(20000);
+    });
+    setInterval(function () {
+      if (!document.hidden && S.cfg && !S.ocupado && !S.editando && $('tela-config').hidden && navigator.onLine !== false) carregar(true);
+      atualizarNegociosSozinho(NEG_REFRESCO_AUTO);
+    }, 60000);
   }
 
   /* ---------------- link de configuração: nada é trocado sem confirmação ---------------- */
