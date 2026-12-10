@@ -213,6 +213,7 @@
     });
     defs.forEach(function (d) {
       if (d.leitura || form[d.key] === undefined) return;
+      if (d.acumula) { var nota = String(form[d.key] == null ? '' : form[d.key]).trim(); if (nota) out.campos[d.key] = nota; return; } // anotação nova (nunca apaga)
       var antes = valorInicial(d, n), novo = form[d.key];
       if (igualPorTipo(d, antes, novo)) return;
       var vazio = Array.isArray(novo) ? novo.length === 0 : String(novo).trim() === '';
@@ -403,7 +404,7 @@
 
   /** Campos que o formulário mostra: os atuais e, dos antigos (legado), só os que ainda têm valor. */
   function camposVisiveis(defs, visita) {
-    return defs.filter(function (d) { return !d.legado || valorInicial(d, visita) !== ''; });
+    return defs.filter(function (d) { return d.key !== 'acao_status' && (!d.legado || valorInicial(d, visita) !== ''); }); // 1.4.2: a situação da ação só muda pelo celular
   }
 
   /* ---------- excluir o negócio inteiro (1.3.0) ---------- */

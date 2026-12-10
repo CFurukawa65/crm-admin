@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.4.1';
+  var VERSAO_APP = '1.4.2';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
   var NEG_REFRESCO_ABA = 15000;    // ao abrir a aba Negócios: busca de novo se a última busca tem mais de 15 s
@@ -545,7 +545,7 @@
     var curtos = [], relatos = [];
     S.defs.campos.forEach(function (d) {
       var txt = L.textoCampoHa(d, c[d.key], area);
-      var el = L.ehRelato(d) ? relato(d.rotulo, txt, visitas ? L.anteriores(visitas, d.key, c[d.key]) : null, negocio + '|' + d.key) : par(d.rotulo, txt);
+      var el = L.ehRelato(d) ? relato(d.acumula ? d.rotulo + ' (todas as anotações, a mais recente primeiro)' : d.rotulo, txt, visitas && !d.acumula ? L.anteriores(visitas, d.key, c[d.key]) : null, negocio + '|' + d.key) : par(d.rotulo, txt);
       if (el) (L.ehRelato(d) ? relatos : curtos).push(el);
     });
     return [curtos.length ? h('div', { class: 'bloco' }, [h('h3', { texto: tituloCurtos })].concat(curtos)) : null,
@@ -1243,10 +1243,26 @@
 
   var GRUPOS_NEGOCIO = [
     ['Funil', ['etapa', 'motivo', 'probabilidade', 'previsao_compra', 'valor_apresentado', 'valor_fechado', 'captacao', 'origem']],
-    ['Próximos passos', ['proxima_acao', 'proxima_acao_data', 'previsao_contato', 'data_visita_prevista', 'responsavel']],
+    ['Próximos passos', ['proxima_acao', 'proxima_acao_data', 'previsao_contato', 'responsavel']],
     ['Concorrência e pagamento', ['concorrente', 'concorrente_nome', 'concorrente_valor', 'pagamento_tipo', 'pagamento_detalhe']],
     ['Projeto', ['tipo_sistema', 'segmentacao', 'data_entrega_prevista', 'requisitos', 'energia_eletrica', 'implantacao', 'participantes']],
   ];
+
+  // 1.4.2: caixas que acumulam (recolhidas, no fim do formulário; começam vazias; cada envio vira anotação nova com data e autor)
+  var NOTAS_ACUMULA = {
+    ambiental: 'Fica guardado no negócio, com data e autor, até o CRM – Ambiental entrar em operação. Cada envio vira uma anotação nova; as anteriores não são apagadas.',
+    detalhes_cliente: 'Só o vendedor dono, o administrador e o escritório veem (não vai para Projetos nem para o Ambiental). Cada envio vira uma anotação nova; as anteriores não são apagadas.',
+  };
+  function gruposAcumula(defs, campos, n) {
+    return ['ambiental', 'detalhes_cliente'].map(function (k) {
+      var d = defs.filter(function (x) { return x.key === k; })[0];
+      if (!d || !campos[k]) return null;
+      var ant = n && n.campos && n.campos[k] ? String(n.campos[k]) : '';
+      return h('details', { class: 'form-grupo acumula', 'data-acumula': k }, [h('summary', { texto: '＋ ' + d.rotulo }),
+        h('p', { class: 'nota', texto: NOTAS_ACUMULA[k] })].concat(ant ? [h('p', { class: 'nota', texto: 'Anotações anteriores (a mais recente primeiro):' }),
+        h('div', { class: 'acum-ant', texto: ant })] : [], [campos[k].el]));
+    }).filter(Boolean);
+  }
 
   /** Edição total do negócio: vale como um lançamento do escritório (liberado na hora); só o que mudou é enviado. */
   function abrirEditarNegocio(n) {
@@ -1261,7 +1277,7 @@
     });
     // Situação em Projetos e "o que foi tratado na visita" não são editáveis aqui; os campos antigos (estimativas) só aparecem se já têm valor.
     var defs = L.camposVisiveis(S.defs.campos, n).filter(function (d) { return !d.leitura && d.key !== 'assunto'; }).map(function (d) { return d.key === 'etapa' ? Object.assign({}, d, { obrigatorio: true }) : d; });
-    defs.forEach(function (d) { fc[d.key] = campoForm(d, L.valorInicial(d, n), { area: area }); });
+    defs.forEach(function (d) { fc[d.key] = campoForm(d, d.acumula ? '' : L.valorInicial(d, n), { area: area }); });
     ligarMotivo(fc.etapa, fc.motivo);
     var iniEtapa = (n.campos || {}).etapa || '';
     var notaProjetos = h('p', { class: 'nota', hidden: true, texto: 'Passar o negócio para "Projetos" cria um pedido ao setor de Projetos (situação "Aguardando Projetos").' });
@@ -1286,8 +1302,9 @@
     });
     var outros = h('div', { class: 'form-grupo' }, [h('h3', { style: 'margin:12px 0 0;font-size:.78rem;text-transform:uppercase;letter-spacing:.6px;color:var(--txt2)', texto: 'Outros' })]);
     var temOutros = false;
-    defs.forEach(function (d) { if (!usados[d.key]) { outros.appendChild(fc[d.key].el); temOutros = true; } });
+    defs.forEach(function (d) { if (!usados[d.key] && !d.acumula) { outros.appendChild(fc[d.key].el); temOutros = true; } });
     if (temOutros) grupos.push(outros);
+    grupos = grupos.concat(gruposAcumula(defs, fc, n));
 
     var erro = h('div', { class: 'erro-form', hidden: true });
     var salvar = h('button', { type: 'button', class: 'b-pri', texto: 'Salvar alterações' });
@@ -1507,8 +1524,9 @@
       return caixa;
     });
     var outros = h('div', { class: 'form-grupo' }, [h('h3', { style: 'margin:12px 0 0;font-size:.78rem;text-transform:uppercase;letter-spacing:.6px;color:var(--txt2)', texto: 'Outros' })]);
-    defs.forEach(function (d) { if (!usados[d.key]) outros.appendChild(fs[d.key].el); });
+    defs.forEach(function (d) { if (!usados[d.key] && !d.acumula) outros.appendChild(fs[d.key].el); });
     grupos.push(outros);
+    grupos = grupos.concat(gruposAcumula(defs, fs, null));
 
     // --- PDF ---
     var inPdf = h('input', { type: 'file', id: 'lc-pdf', accept: 'application/pdf,.pdf' });

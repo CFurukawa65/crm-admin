@@ -218,3 +218,8 @@ button:disabled { opacity: .5; cursor: default; }
 .anteriores .ant { padding: 6px 0; }
 .anteriores small { display: block; color: var(--txt2); }
 .hist-item { white-space: pre-wrap; }
+
+/* 1.4.2: caixas que acumulam (Ambiental, Detalhes do cliente) */
+details.acumula { border: 1px solid var(--borda, #d0d7de); border-radius: 8px; padding: 6px 10px; margin-top: 12px; }
+details.acumula > summary { cursor: pointer; font-weight: 600; }
+details.acumula .acum-ant { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; border-left: 3px solid var(--borda, #d0d7de); padding: 4px 8px; margin: 4px 0 8px; }
