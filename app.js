@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var L = window.Logica;
-  var VERSAO_APP = '1.4.2';
+  var VERSAO_APP = '1.4.3';
   var CH_CFG = 'crm_adm_cfg', CH_FEED = 'crm_adm_feed';
   var MAX_LOTE = 50;
   var NEG_REFRESCO_ABA = 15000;    // ao abrir a aba Negócios: busca de novo se a última busca tem mais de 15 s
@@ -1047,6 +1047,23 @@
     camposEmBlocos(c, areaN, 'Situação atual do negócio', 'Relatos (o mais recente de cada campo)', r.visitas, n.id)
       .forEach(function (el) { corpo.appendChild(el); });
 
+    var amb = r.ambiental; // 1.4.3: bloco Ambiental (situação, arquivado e motivo, arquivos ao vendedor, último envio)
+    if (amb && (amb.situacao || amb.enviados || (amb.arquivos || []).length)) {
+      var env2 = amb.enviados;
+      var txtEnv = env2 ? [env2.quando, (env2.itens || []).map(function (i) { return i.nome + (i.recusado ? ' (recusado por segurança)' : ''); }).join(', '),
+        env2.pontos ? env2.pontos + (env2.pontos === 1 ? ' ponto de GPS' : ' pontos de GPS') : '', env2.por].filter(Boolean).join(' · ') : '';
+      corpo.appendChild(h('div', { class: 'bloco', id: 'ficha-ambiental' }, [h('h3', { texto: 'Ambiental' }),
+        par('Situação', amb.situacao ? amb.situacao + (amb.desde ? ' · desde ' + amb.desde : '') + (amb.por ? ' · ' + amb.por : '') : ''),
+        amb.arquivado ? par('Motivo do arquivamento', amb.arquivado.motivo) : null,
+        amb.arquivado ? par('Arquivado por', [amb.arquivado.por, amb.arquivado.quando].filter(Boolean).join(' · ')) : null,
+        amb.arquivado ? h('p', { class: 'nota', texto: 'O Ambiental decide se retoma o processo. Uma anotação nova não reabre sozinha.' }) : null,
+        (amb.arquivos || []).length ? par('Arquivos do Ambiental ao vendedor', h('div', {}, amb.arquivos.map(function (a) {
+          var u = L.linkSeguro(a.url);
+          return h('div', {}, [u ? link(a.nome, u) : h('span', { texto: a.nome }), h('small', { texto: ' ' + [a.quando, a.de].filter(Boolean).join(' · ') })]);
+        }))) : null,
+        txtEnv ? par('Último envio ao Ambiental', txtEnv) : null]));
+    }
+
     var itens = (r.visitas || []).map(function (v) {
       var botao = h('button', { type: 'button', class: 'item-visita' }, [
         h('div', { class: 't' }, [h('span', { class: 'selo ' + v.status, texto: v.status }), h('span', { texto: L.quandoCurto(v.quando) }), h('span', { texto: v.vendedor }),
@@ -1250,17 +1267,63 @@
 
   // 1.4.2: caixas que acumulam (recolhidas, no fim do formulário; começam vazias; cada envio vira anotação nova com data e autor)
   var NOTAS_ACUMULA = {
-    ambiental: 'Fica guardado no negócio, com data e autor, até o CRM – Ambiental entrar em operação. Cada envio vira uma anotação nova; as anteriores não são apagadas.',
+    ambiental: 'Vai para a equipe do Ambiental (CRM – Ambiental) quando o Processador rodar (até 10 minutos). Cada envio vira uma anotação nova; as anteriores não são apagadas.',
     detalhes_cliente: 'Só o vendedor dono, o administrador e o escritório veem (não vai para Projetos nem para o Ambiental). Cada envio vira uma anotação nova; as anteriores não são apagadas.',
   };
-  function gruposAcumula(defs, campos, n) {
+  // 1.4.3: arquivos para o Ambiental (sem câmera: escolher do computador). O servidor confere o conteúdo de novo.
+  var EXT_AMB = ['pdf', 'jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'docx', 'xlsx', 'kml', 'kmz', 'dwg'];
+  var RECUSA_AMB = {
+    doc: 'formato antigo do Word: salve como .docx', xls: 'formato antigo do Excel: salve como .xlsx', docm: 'tem macros: salve como .docx', xlsm: 'tem macros: salve como .xlsx',
+    zip: 'compactado não é aceito: envie os arquivos separados', rar: 'compactado não é aceito: envie os arquivos separados', '7z': 'compactado não é aceito: envie os arquivos separados',
+    svg: 'SVG pode conter script: envie como PNG ou JPG', html: 'página web não é aceita', htm: 'página web não é aceita',
+  };
+  var MAX_ARQ_AMB = 12 * 1024 * 1024, MAX_ENVIO_AMB = 20 * 1024 * 1024, MAX_N_AMB = 30;
+  function caixaArquivosAmb() {
+    var itens = [], lendo = 0;
+    var inp = h('input', { type: 'file', multiple: true, id: 'amb-arquivos', accept: EXT_AMB.map(function (e) { return '.' + e; }).join(',') });
+    var lista = h('div', { class: 'amb-lista' }, []);
+    var msg = h('p', { class: 'nota', hidden: true, style: 'color:var(--erro, #b3261e);white-space:pre-wrap' });
+    var total = function () { return itens.reduce(function (s, x) { return s + x.bytes; }, 0); };
+    function desenhar() {
+      limpar(lista);
+      itens.forEach(function (x, i) {
+        lista.appendChild(h('div', { class: 'par', 'data-amb-arquivo': x.nome }, [h('span', { class: 'v', texto: x.nome + ' (' + L.fmtNum(x.bytes / 1048576, 1) + ' MB)' }),
+          h('button', { type: 'button', class: 'b-sec', style: 'padding:4px 10px;min-height:0', texto: 'Remover', onclick: function () { itens.splice(i, 1); desenhar(); } })]));
+      });
+    }
+    inp.addEventListener('change', function () {
+      var arqs = Array.prototype.slice.call(inp.files || []), erros = [];
+      inp.value = '';
+      arqs.forEach(function (f) {
+        var m = /\.([A-Za-z0-9]{1,5})$/.exec(f.name), ext = m ? m[1].toLowerCase() : '';
+        if (EXT_AMB.indexOf(ext) < 0) { erros.push(f.name + ': ' + (RECUSA_AMB[ext] || 'para o Ambiental vão KML/KMZ, PDF, foto, Word, Excel ou DWG')); return; }
+        if (!f.size) { erros.push(f.name + ': arquivo vazio'); return; }
+        if (f.size > MAX_ARQ_AMB) { erros.push(f.name + ': grande demais (máximo 12 MB)'); return; }
+        if (itens.length + lendo >= MAX_N_AMB) { erros.push(f.name + ': no máximo ' + MAX_N_AMB + ' arquivos por envio'); return; }
+        if (total() + f.size > MAX_ENVIO_AMB) { erros.push(f.name + ': passaria de 20 MB no envio (mande em duas vezes)'); return; }
+        lendo++;
+        lerBase64(f).then(function (b64) { lendo--; itens.push({ nome: f.name, bytes: f.size, b64: b64 }); desenhar(); },
+          function (e) { lendo--; msg.textContent = f.name + ': ' + e.message; msg.hidden = false; });
+      });
+      msg.textContent = erros.length ? 'Não entraram:\n' + erros.join('\n') : ''; msg.hidden = !erros.length;
+    });
+    return {
+      el: h('div', { id: 'amb-anexos' }, [h('label', { class: 'campo' }, [h('span', { texto: 'Arquivos para o Ambiental (opcional)' }), inp]),
+        h('p', { class: 'nota', texto: 'KML/KMZ, PDF, foto ou print de tela, Word (.docx), Excel (.xlsx) ou DWG — até 12 MB cada e 20 MB por envio. O conteúdo é conferido no servidor (Office sem macros, KMZ sem programa). Pode mandar só arquivos.' }),
+        msg, lista]),
+      itens: function () { return itens.map(function (x) { return { nome: x.nome, b64: x.b64 }; }); },
+      lendo: function () { return lendo > 0; },
+    };
+  }
+
+  function gruposAcumula(defs, campos, n, caixaAmb) {
     return ['ambiental', 'detalhes_cliente'].map(function (k) {
       var d = defs.filter(function (x) { return x.key === k; })[0];
       if (!d || !campos[k]) return null;
       var ant = n && n.campos && n.campos[k] ? String(n.campos[k]) : '';
       return h('details', { class: 'form-grupo acumula', 'data-acumula': k }, [h('summary', { texto: '＋ ' + d.rotulo }),
         h('p', { class: 'nota', texto: NOTAS_ACUMULA[k] })].concat(ant ? [h('p', { class: 'nota', texto: 'Anotações anteriores (a mais recente primeiro):' }),
-        h('div', { class: 'acum-ant', texto: ant })] : [], [campos[k].el]));
+        h('div', { class: 'acum-ant', texto: ant })] : [], [campos[k].el], k === 'ambiental' && caixaAmb ? [caixaAmb.el] : []));
     }).filter(Boolean);
   }
 
@@ -1304,7 +1367,8 @@
     var temOutros = false;
     defs.forEach(function (d) { if (!usados[d.key] && !d.acumula) { outros.appendChild(fc[d.key].el); temOutros = true; } });
     if (temOutros) grupos.push(outros);
-    grupos = grupos.concat(gruposAcumula(defs, fc, n));
+    var ambArq = caixaArquivosAmb();
+    grupos = grupos.concat(gruposAcumula(defs, fc, n, ambArq));
 
     var erro = h('div', { class: 'erro-form', hidden: true });
     var salvar = h('button', { type: 'button', class: 'b-pri', texto: 'Salvar alterações' });
@@ -1315,10 +1379,14 @@
       var alt = L.alteracoesNegocio(defs, S.defs.ident, Object.assign({}, n, { campos: n.campos || {} }), Object.assign({}, formI, formC));
       var falha = L.erroEdicaoNegocio(alt, n, defs, S.defs.motivos_por_etapa);
       if (falha) { erro.textContent = falha; erro.hidden = false; erro.scrollIntoView({ block: 'nearest' }); return; }
-      if (!Object.keys(alt.ident).length && !Object.keys(alt.campos).length) { toast('Nada foi alterado.'); fecharTopo(); return; }
+      if (ambArq.lendo()) { erro.textContent = 'Aguarde os arquivos terminarem de carregar.'; erro.hidden = false; return; }
+      var anexosAmb = ambArq.itens();
+      if (!Object.keys(alt.ident).length && !Object.keys(alt.campos).length && !anexosAmb.length) { toast('Nada foi alterado.'); fecharTopo(); return; }
       erro.hidden = true;
       salvar.disabled = true; salvar.textContent = 'Enviando…';
-      api('ajustar_negocio', { negocio: n.id, ident: alt.ident, campos: alt.campos, registro_id: registroId }, 90000).then(function (r) {
+      var pedidoAj = { negocio: n.id, ident: alt.ident, campos: alt.campos, registro_id: registroId };
+      if (anexosAmb.length) pedidoAj.anexos_amb = anexosAmb;
+      api('ajustar_negocio', pedidoAj, anexosAmb.length ? 180000 : 90000).then(function (r) {
         salvar.disabled = false; salvar.textContent = 'Salvar alterações';
         if (!r.ok) {
           if (r.erro === 'codigo') { fecharTopo(); mostrarConfig(r.msg); return; }
@@ -1327,7 +1395,7 @@
         if (!r.alterados && !r.repetido) { toast(r.msg || 'Nada mudou: os valores já eram esses.'); fecharTopo(); return; }
         S.ajustesEnviados[n.id] = Date.now();
         fecharTopo();
-        toast('Alteração enviada.' + (r.pedido_projetos ? ' A etapa Projetos criou o pedido ao setor de Projetos.' : '') + ' O vendedor é avisado; ela aparece aqui e no BI em até 10 min.');
+        toast('Alteração enviada.' + (r.arquivos_ambiental ? ' ' + r.arquivos_ambiental + (r.arquivos_ambiental === 1 ? ' arquivo vai' : ' arquivos vão') + ' para o Ambiental.' : '') + (r.pedido_projetos ? ' A etapa Projetos criou o pedido ao setor de Projetos.' : '') + ' O vendedor é avisado; ela aparece aqui e no BI em até 10 min.');
         alterou();
       });
     });
@@ -1526,7 +1594,8 @@
     var outros = h('div', { class: 'form-grupo' }, [h('h3', { style: 'margin:12px 0 0;font-size:.78rem;text-transform:uppercase;letter-spacing:.6px;color:var(--txt2)', texto: 'Outros' })]);
     defs.forEach(function (d) { if (!usados[d.key] && !d.acumula) outros.appendChild(fs[d.key].el); });
     grupos.push(outros);
-    grupos = grupos.concat(gruposAcumula(defs, fs, null));
+    var ambArqL = caixaArquivosAmb();
+    grupos = grupos.concat(gruposAcumula(defs, fs, null, ambArqL));
 
     // --- PDF ---
     var inPdf = h('input', { type: 'file', id: 'lc-pdf', accept: 'application/pdf,.pdf' });
@@ -1550,7 +1619,7 @@
 
     var salvar = h('button', { type: 'button', class: 'b-pri', id: 'lc-salvar', texto: 'Lançar visita' });
     salvar.addEventListener('click', function () {
-      if (st.lendo) { erro.textContent = 'Aguarde o PDF terminar de carregar.'; erro.hidden = false; return; }
+      if (st.lendo || ambArqL.lendo()) { erro.textContent = st.lendo ? 'Aguarde o PDF terminar de carregar.' : 'Aguarde os arquivos terminarem de carregar.'; erro.hidden = false; return; }
       var form = { vendedor: selVend.value, negocio: st.negocio, data: inData.value, hora: inHora.value,
         ident: { cliente: inCli.value, fazenda: inFaz.value, municipio: inMun.value, telefone: inTel.value }, campos: {}, pdf: st.pdf };
       Object.keys(fs).forEach(function (k) { form.campos[k] = fs[k].get(); });
@@ -1558,7 +1627,9 @@
       if (falha) { erro.textContent = falha; erro.hidden = false; erro.scrollIntoView({ block: 'nearest' }); return; }
       erro.hidden = true;
       salvar.disabled = true; salvar.textContent = st.pdf ? 'Enviando o PDF…' : 'Lançando…';
-      api('lancar', L.pedidoLancamento(form, registroId), 180000).then(function (r) {
+      var pedidoL = L.pedidoLancamento(form, registroId), ambL = ambArqL.itens();
+      if (ambL.length) pedidoL.anexos_amb = ambL;
+      api('lancar', pedidoL, 180000).then(function (r) {
         salvar.disabled = false; salvar.textContent = 'Lançar visita';
         if (!r.ok) {
           if (r.erro === 'codigo') { fecharTopo(); mostrarConfig(r.msg); return; }
